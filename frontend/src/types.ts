@@ -183,6 +183,10 @@ export interface TranslationModsState {
 export interface BootstrapResponse {
   settings: {
     mxpack_path: string;
+    thief1_dir?: string;
+    thief2_dir?: string;
+    t1_fms_dir?: string;
+    t2_fms_dir?: string;
     gemini_model: string;
     overlay_active_paths: string;
     export_subfolder_name?: string;

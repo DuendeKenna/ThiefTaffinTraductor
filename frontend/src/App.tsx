@@ -350,6 +350,10 @@ export const App: React.FC = () => {
         open={showSettings}
         onClose={() => setShowSettings(false)}
         initialMxpackPath={boot.settings.mxpack_path}
+        initialThief1Dir={boot.settings.thief1_dir || ''}
+        initialThief2Dir={boot.settings.thief2_dir || ''}
+        initialT1FmsDir={boot.settings.t1_fms_dir || ''}
+        initialT2FmsDir={boot.settings.t2_fms_dir || ''}
         initialModel={boot.settings.gemini_model}
         initialExportSubfolder={boot.settings.export_subfolder_name || '_TraduExport'}
         initialExportCustomPath={boot.settings.export_custom_path || ''}

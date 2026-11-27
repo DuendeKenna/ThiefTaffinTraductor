@@ -16,7 +16,7 @@ import shutil
 from typing import Any
 
 from .codec import TargetKind
-from .db import get_conn, get_settings, utc_now_iso
+from .db import DATA_DIR, get_conn, get_settings, resolve_game_dir, utc_now_iso
 from .fm_manager import (
     _localized_spanish_rel_path,
     _read_base_game_ref_bytes,
@@ -37,23 +37,22 @@ PREFS_FILENAME = "tradu_prefs.json"
 
 def _game_dir(game: str) -> pathlib.Path:
     settings = get_settings()
-    mxp = pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
-    if game.upper() == "T1":
-        return mxp / "Thief - The Dark Project"
-    return mxp / "Thief 2 - The Metal Age"
+    gdir = resolve_game_dir(game, settings)
+    if gdir:
+        return gdir
+    return DATA_DIR / f"unconfigured_{game.lower()}"
 
 
 def _prefs_path() -> pathlib.Path:
     """Store `tradu_prefs.json` inside Thief 1 if present, else Thief 2 (matching `camera_presets.json`, keeping root clean)."""
     settings = get_settings()
-    mxp = pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
-    t1 = mxp / "Thief - The Dark Project"
-    t2 = mxp / "Thief 2 - The Metal Age"
-    if t1.exists():
+    t1 = resolve_game_dir("T1", settings)
+    t2 = resolve_game_dir("T2", settings)
+    if t1 and t1.exists():
         return t1 / PREFS_FILENAME
-    if t2.exists():
+    if t2 and t2.exists():
         return t2 / PREFS_FILENAME
-    return mxp / PREFS_FILENAME
+    return DATA_DIR / PREFS_FILENAME
 
 
 def read_tradu_prefs() -> dict[str, Any]:

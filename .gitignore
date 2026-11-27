@@ -23,6 +23,7 @@ frontend/dist/
 build/
 dist/
 *.spec
+*.exe
 
 # OS
 .DS_Store

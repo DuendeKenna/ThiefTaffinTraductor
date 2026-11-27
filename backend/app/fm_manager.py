@@ -27,7 +27,16 @@ from typing import Any
 
 from .codec import TargetKind, validate_segment_gameplay
 from .corpus import _norm_ws, _read_crf_str_map, build_exact_base_lookup, ensure_corpus_indexed
-from .db import EXPORTS_DIR, MEDIA_CACHE_DIR, DATA_DIR, get_conn, get_settings, utc_now_iso
+from .db import (
+    DATA_DIR,
+    EXPORTS_DIR,
+    MEDIA_CACHE_DIR,
+    get_conn,
+    get_settings,
+    resolve_fm_search_dirs,
+    resolve_game_dir,
+    utc_now_iso,
+)
 from .parsers import (
     apply_template_numbers,
     compute_template_signature,
@@ -84,9 +93,8 @@ def get_tool_paths(mxpack_path: str) -> tuple[pathlib.Path | None, pathlib.Path 
 
 
 def discover_base_games() -> list[dict[str, Any]]:
-    """Return the two original base games (`Thief 1` and `Thief 2`) in MXPack-Thief ready to import."""
+    """Return the configured Thief 1 and Thief 2 base game installations ready to import."""
     settings = get_settings()
-    mxp = pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
     conn = get_conn()
     try:
         imported_by_slug = {
@@ -97,12 +105,12 @@ def discover_base_games() -> list[dict[str, Any]]:
         conn.close()
 
     defs = [
-        ("T1", "base-game-t1", "Thief: The Dark Project / Gold (Juego Original)", mxp / "Thief - The Dark Project"),
-        ("T2", "base-game-t2", "Thief II: The Metal Age (Juego Original)", mxp / "Thief 2 - The Metal Age"),
+        ("T1", "base-game-t1", "Thief: The Dark Project / Gold (Juego Original)", resolve_game_dir("T1", settings)),
+        ("T2", "base-game-t2", "Thief II: The Metal Age (Juego Original)", resolve_game_dir("T2", settings)),
     ]
     out: list[dict[str, Any]] = []
     for code, slug, label, gdir in defs:
-        if gdir.exists():
+        if gdir and gdir.exists():
             proj = imported_by_slug.get(slug)
             out.append(
                 {
@@ -142,12 +150,11 @@ def _read_fm_existing_spanish_ref(fm_dir: pathlib.Path, rel_path: str, is_sub: b
 
 
 def discover_available_fms() -> list[dict[str, Any]]:
-    """List all Fan Missions found in Thief 1 and Thief 2 (`FMs Collection` and `FMs`)."""
+    """List all Fan Missions found in configured T1/T2 FM folders and game subdirectories."""
     settings = get_settings()
-    mxp = pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
     games = [
-        ("T1", "Thief: The Dark Project / Gold", mxp / "Thief - The Dark Project"),
-        ("T2", "Thief II: The Metal Age", mxp / "Thief 2 - The Metal Age"),
+        ("T1", "Thief: The Dark Project / Gold"),
+        ("T2", "Thief II: The Metal Age"),
     ]
     conn = get_conn()
     try:
@@ -164,11 +171,8 @@ def discover_available_fms() -> list[dict[str, Any]]:
 
     export_sub_low = (settings.get("export_subfolder_name") or "_TraduExport").strip().lower()
     skip_export_dirs = {"_tradus", "_traduexport", export_sub_low}
-    for game_code, game_label, gdir in games:
-        if not gdir.exists():
-            continue
-        for folder_label, sub in [("FMs Collection", "FMs Collection"), ("FMs (Instaladas)", "FMs")]:
-            base = gdir / sub
+    for game_code, game_label in games:
+        for folder_label, base in resolve_fm_search_dirs(game_code, settings):
             if not base.exists():
                 continue
             # 1. Directories first
@@ -656,21 +660,21 @@ def import_base_game(game: str = "T2") -> dict[str, Any]:
     """
     ensure_corpus_indexed(force=False)
     settings = get_settings()
-    mxp = pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
 
     if game.upper() == "T1":
         game_code = "T1"
         slug = "base-game-t1"
         title = "Thief: The Dark Project / Gold (Juego Original)"
-        gdir = mxp / "Thief - The Dark Project"
     else:
         game_code = "T2"
         slug = "base-game-t2"
         title = "Thief II: The Metal Age (Juego Original)"
-        gdir = mxp / "Thief 2 - The Metal Age"
 
-    if not gdir.exists():
-        raise FileNotFoundError(f"No se encontró la carpeta del juego original: {gdir}")
+    gdir = resolve_game_dir(game_code, settings)
+    if not gdir or not gdir.exists():
+        raise FileNotFoundError(
+            f"No se encontró la carpeta del juego original ({game_code}). Configurala en Ajustes → Carpetas de Thief."
+        )
 
     conn = get_conn()
     try:

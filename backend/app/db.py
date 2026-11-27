@@ -38,7 +38,61 @@ STYLE_GUIDE_MD_PATH = DATA_DIR / "guia_estilo_argentina.md"
 MEDIA_CACHE_DIR = DATA_DIR / "media_cache"
 EXPORTS_DIR = DATA_DIR / "exports"
 
-DEFAULT_MXPACK_PATH = r"C:\MXP.dev\MXPack-Thief"
+DEFAULT_MXPACK_PATH = (
+    r"C:\MXP.dev\MXPack-Thief" if pathlib.Path(r"C:\MXP.dev\MXPack-Thief").exists() else ""
+)
+
+
+def resolve_game_dir(game: str, settings: dict[str, str] | None = None) -> pathlib.Path | None:
+    """Resolve Thief 1 or Thief 2 installation directory from explicit setting or optional pack root."""
+    cfg = settings if settings is not None else get_settings()
+    g = game.upper()
+    if g == "T1":
+        custom = (cfg.get("thief1_dir") or "").strip()
+        if custom:
+            return pathlib.Path(custom)
+        mxp = (cfg.get("mxpack_path") or "").strip()
+        return (pathlib.Path(mxp) / "Thief - The Dark Project") if mxp else None
+    custom = (cfg.get("thief2_dir") or "").strip()
+    if custom:
+        return pathlib.Path(custom)
+    mxp = (cfg.get("mxpack_path") or "").strip()
+    return (pathlib.Path(mxp) / "Thief 2 - The Metal Age") if mxp else None
+
+
+def resolve_fm_search_dirs(
+    game: str, settings: dict[str, str] | None = None
+) -> list[tuple[str, pathlib.Path]]:
+    """Return deduplicated `(label, path)` folders to scan for Fan Missions of `game` (`T1` or `T2`)."""
+    cfg = settings if settings is not None else get_settings()
+    g = game.upper()
+    key = "t1_fms_dir" if g == "T1" else "t2_fms_dir"
+    raw_custom = (cfg.get(key) or "").strip()
+
+    candidates: list[tuple[str, pathlib.Path]] = []
+    seen: set[str] = set()
+
+    def _add(label: str, p: pathlib.Path) -> None:
+        if not p.exists() or not p.is_dir():
+            return
+        norm = p.resolve().as_posix().lower()
+        if norm not in seen:
+            seen.add(norm)
+            candidates.append((label, p))
+
+    if raw_custom:
+        for chunk in raw_custom.replace("\r", "\n").replace(";", "\n").split("\n"):
+            part = chunk.strip().strip('"').strip("'")
+            if part:
+                p = pathlib.Path(part)
+                _add(p.name or "FMs (Personalizada)", p)
+
+    gdir = resolve_game_dir(g, cfg)
+    if gdir and gdir.exists():
+        _add("FMs Collection", gdir / "FMs Collection")
+        _add("FMs (Instaladas)", gdir / "FMs")
+
+    return candidates
 
 
 def utc_now_iso() -> str:
@@ -199,6 +253,10 @@ def init_db() -> None:
         now = utc_now_iso()
         defaults = {
             "mxpack_path": DEFAULT_MXPACK_PATH,
+            "thief1_dir": "",
+            "thief2_dir": "",
+            "t1_fms_dir": "",
+            "t2_fms_dir": "",
             "gemini_api_key": os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "",
             "gemini_model": "gemini-2.5-flash",
             "overlay_active_paths": "true",

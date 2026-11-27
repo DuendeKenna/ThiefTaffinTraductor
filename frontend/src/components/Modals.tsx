@@ -25,6 +25,10 @@ export const SettingsModal: React.FC<{
   open: boolean;
   onClose: () => void;
   initialMxpackPath: string;
+  initialThief1Dir: string;
+  initialThief2Dir: string;
+  initialT1FmsDir: string;
+  initialT2FmsDir: string;
   initialModel: string;
   initialExportSubfolder: string;
   initialExportCustomPath: string;
@@ -35,6 +39,10 @@ export const SettingsModal: React.FC<{
   open,
   onClose,
   initialMxpackPath,
+  initialThief1Dir,
+  initialThief2Dir,
+  initialT1FmsDir,
+  initialT2FmsDir,
   initialModel,
   initialExportSubfolder,
   initialExportCustomPath,
@@ -45,6 +53,10 @@ export const SettingsModal: React.FC<{
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(initialModel || 'gemini-2.5-flash');
   const [mxpackPath, setMxpackPath] = useState(initialMxpackPath);
+  const [thief1Dir, setThief1Dir] = useState(initialThief1Dir || '');
+  const [thief2Dir, setThief2Dir] = useState(initialThief2Dir || '');
+  const [t1FmsDir, setT1FmsDir] = useState(initialT1FmsDir || '');
+  const [t2FmsDir, setT2FmsDir] = useState(initialT2FmsDir || '');
   const [exportSubfolder, setExportSubfolder] = useState(initialExportSubfolder || '_TraduExport');
   const [exportCustomPath, setExportCustomPath] = useState(initialExportCustomPath || '');
   const [testing, setTesting] = useState(false);
@@ -53,9 +65,23 @@ export const SettingsModal: React.FC<{
   useEffect(() => {
     setModel(initialModel || 'gemini-2.5-flash');
     setMxpackPath(initialMxpackPath);
+    setThief1Dir(initialThief1Dir || '');
+    setThief2Dir(initialThief2Dir || '');
+    setT1FmsDir(initialT1FmsDir || '');
+    setT2FmsDir(initialT2FmsDir || '');
     setExportSubfolder(initialExportSubfolder || '_TraduExport');
     setExportCustomPath(initialExportCustomPath || '');
-  }, [initialModel, initialMxpackPath, initialExportSubfolder, initialExportCustomPath, open]);
+  }, [
+    initialModel,
+    initialMxpackPath,
+    initialThief1Dir,
+    initialThief2Dir,
+    initialT1FmsDir,
+    initialT2FmsDir,
+    initialExportSubfolder,
+    initialExportCustomPath,
+    open,
+  ]);
 
   if (!open) return null;
 
@@ -79,7 +105,11 @@ export const SettingsModal: React.FC<{
   const handleSave = async () => {
     const payload: Record<string, string> = {
       gemini_model: model,
-      mxpack_path: mxpackPath,
+      mxpack_path: mxpackPath.trim(),
+      thief1_dir: thief1Dir.trim(),
+      thief2_dir: thief2Dir.trim(),
+      t1_fms_dir: t1FmsDir.trim(),
+      t2_fms_dir: t2FmsDir.trim(),
       export_subfolder_name: exportSubfolder.trim() || '_TraduExport',
       export_custom_path: exportCustomPath.trim(),
     };
@@ -92,10 +122,10 @@ export const SettingsModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="bg-[#131824] border border-slate-700 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+      <div className="bg-[#131824] border border-slate-700 rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
-            <KeyRound className="w-4 h-4" /> Configuración de Gemini API &amp; MXPack-Thief
+            <KeyRound className="w-4 h-4" /> Configuración de Gemini API &amp; Carpetas de Thief
           </h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
             <X className="w-4 h-4" />
@@ -130,13 +160,63 @@ export const SettingsModal: React.FC<{
             </select>
           </div>
 
-          <div>
-            <label className="block text-slate-300 font-medium mb-1">Ruta raíz de MXPack-Thief</label>
-            <input
-              value={mxpackPath}
-              onChange={(e) => setMxpackPath(e.target.value)}
-              className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
-            />
+          <div className="pt-2 border-t border-slate-800 space-y-2.5">
+            <div className="text-[11px] font-semibold text-amber-300/90">
+              Carpetas de Juegos Base y Fan Missions
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Carpeta de Thief 1 / Gold</label>
+                <input
+                  value={thief1Dir}
+                  onChange={(e) => setThief1Dir(e.target.value)}
+                  placeholder="Ej: C:\Games\Thief Gold (vacío = usar pack)"
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Carpeta de Thief 2</label>
+                <input
+                  value={thief2Dir}
+                  onChange={(e) => setThief2Dir(e.target.value)}
+                  placeholder="Ej: C:\Games\Thief 2 (vacío = usar pack)"
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Carpetas de Fan Missions — T1</label>
+                <input
+                  value={t1FmsDir}
+                  onChange={(e) => setT1FmsDir(e.target.value)}
+                  placeholder="Ej: D:\FMs\Thief1 (varias separadas con ;)"
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Carpetas de Fan Missions — T2</label>
+                <input
+                  value={t2FmsDir}
+                  onChange={(e) => setT2FmsDir(e.target.value)}
+                  placeholder="Ej: D:\FMs\Thief2 (varias separadas con ;)"
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">
+                Carpeta raíz de pack unificado (ej. MXPack-Thief, opcional)
+              </label>
+              <input
+                value={mxpackPath}
+                onChange={(e) => setMxpackPath(e.target.value)}
+                placeholder="Opcional: se usa solo si dejás vacías las carpetas de Thief 1 / Thief 2"
+                className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Además de las carpetas de FMs que indiques arriba, siempre escanea automáticamente{' '}
+                <code>FMs Collection</code> y <code>FMs</code> dentro de cada juego.
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1 border-t border-slate-800">

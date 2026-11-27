@@ -113,6 +113,10 @@ app.add_middleware(
 
 class SettingsUpdateReq(BaseModel):
     mxpack_path: str | None = None
+    thief1_dir: str | None = None
+    thief2_dir: str | None = None
+    t1_fms_dir: str | None = None
+    t2_fms_dir: str | None = None
     gemini_api_key: str | None = None
     gemini_model: str | None = None
     overlay_active_paths: str | None = None

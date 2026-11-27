@@ -16,7 +16,7 @@ import sqlite3
 import zipfile
 from typing import Any
 
-from .db import get_conn, get_settings
+from .db import get_conn, get_settings, resolve_game_dir
 from .parsers import parse_str_bytes, parse_sub_bytes
 
 
@@ -60,16 +60,15 @@ def ensure_corpus_indexed(force: bool = False) -> dict[str, Any]:
             return {"indexed": existing, "by_game": by_game, "rebuilt": False}
 
         settings = get_settings(conn)
-        mxp = pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
-        t1_dir = mxp / "Thief - The Dark Project"
-        t2_dir = mxp / "Thief 2 - The Metal Age"
+        t1_dir = resolve_game_dir("T1", settings)
+        t2_dir = resolve_game_dir("T2", settings)
 
         rows_to_insert: list[tuple[str, str, str, str, str, str]] = []
 
         # ======================================================================
         # 1. THIEF 2 PARALLEL CORPUS (Strings, Books, Mission Goals, Subtitles)
         # ======================================================================
-        if t2_dir.exists():
+        if t2_dir and t2_dir.exists():
             # 1a. Strings (OBJNAMES, OBJDESCS, TITLES, PLAYHINT, PLAYACT)
             en_t2_strings = _read_crf_str_map(t2_dir / "RES" / "strings.crf")
             sp_str_dir = t2_dir / "strings" / "spanish"
@@ -136,7 +135,7 @@ def ensure_corpus_indexed(force: bool = False) -> dict[str, Any]:
         # ======================================================================
         # 2. THIEF 1 / GOLD PARALLEL CORPUS (Books, Strings, Subtitles EN<->ES)
         # ======================================================================
-        if t1_dir.exists():
+        if t1_dir and t1_dir.exists():
             # 2a. Books: RES/books.crf + tgpatch/books.crf (EN) <-> books/english/*.STR (ES in MXP)
             en_t1_books = _read_crf_str_map(t1_dir / "RES" / "books.crf")
             en_t1_books.update(_read_crf_str_map(t1_dir / "tgpatch" / "books.crf"))
