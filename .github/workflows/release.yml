@@ -13,14 +13,14 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: KeepersDesk-Windows-x64
-            bin_name: KeepersDesk.exe
+            artifact_name: TTT-Windows-x64
+            bin_name: TTT.exe
           - os: ubuntu-latest
-            artifact_name: KeepersDesk-Linux-x64
-            bin_name: KeepersDesk
+            artifact_name: TTT-Linux-x64
+            bin_name: TTT
           - os: macos-latest
-            artifact_name: KeepersDesk-macOS-arm64
-            bin_name: KeepersDesk
+            artifact_name: TTT-macOS-arm64
+            bin_name: TTT
 
     runs-on: ${{ matrix.os }}
 

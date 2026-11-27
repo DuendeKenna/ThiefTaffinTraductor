@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Cross-platform PyInstaller build script for Keeper's Desk (Windows, Linux, macOS).
-Produces a standalone portable binary in `dist/KeepersDesk(.exe)` with `frontend/dist` embedded.
+Cross-platform PyInstaller build script for ThiefTaffinTraductor / Keeper's Desk (Windows, Linux, macOS).
+Produces a standalone portable binary in `dist/TTT(.exe)` with `frontend/dist` embedded.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def main() -> None:
         "--clean",
         "--onefile",
         "--name",
-        "KeepersDesk",
+        "TTT",
         "--paths",
         str(ROOT / "backend"),
         "--add-data",
@@ -69,7 +69,7 @@ def main() -> None:
     subprocess.run(cmd, cwd=str(ROOT), check=True)
 
     ext = ".exe" if platform.system() == "Windows" else ""
-    out_bin = ROOT / "dist" / f"KeepersDesk{ext}"
+    out_bin = ROOT / "dist" / f"TTT{ext}"
     print(f"\n[Build] ¡Binario generado con éxito!: {out_bin}")
 
 

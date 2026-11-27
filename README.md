@@ -31,18 +31,18 @@ Combina **Google Gemini API**, un **Diccionario Local sin IA**, **Corpus paralel
 
 Descargá el ejecutable de tu sistema operativo desde la pestaña **[Releases](https://github.com/DuendeKenna/ThiefTaffinTraductor-/releases)** (o compilalo localmente con `python build_binary.py`):
 
-- **Windows**: doble clic en **`KeepersDesk.exe`**
+- **Windows**: doble clic en **`TTT.exe`**
 - **Linux**:
   ```bash
-  chmod +x KeepersDesk
-  ./KeepersDesk
+  chmod +x TTT
+  ./TTT
   ```
 - **macOS**:
   ```bash
-  chmod +x KeepersDesk
-  ./KeepersDesk
+  chmod +x TTT
+  ./TTT
   ```
-  > *Nota macOS:* si Gatekeeper bloquea el binario sin firmar la primera vez, hacé clic derecho → **Abrir**, o ejecutá `xattr -d com.apple.quarantine ./KeepersDesk`.
+  > *Nota macOS:* si Gatekeeper bloquea el binario sin firmar la primera vez, hacé clic derecho → **Abrir**, o ejecutá `xattr -d com.apple.quarantine ./TTT`.
 
 El binario es **100 % portable**: crea su carpeta `data/` al lado del ejecutable y abre automáticamente `http://127.0.0.1:8000` en tu navegador. Si querés usar otro puerto, definí la variable de entorno `KEEPERS_DESK_PORT=8080`.
 
@@ -87,7 +87,7 @@ cd ..
 # 2. Compilar binario standalone para tu sistema operativo
 pip install -r backend/requirements.txt pyinstaller
 python build_binary.py
-# Salida: dist/KeepersDesk.exe (Windows) o dist/KeepersDesk (Linux/macOS)
+# Salida: dist/TTT.exe (Windows) o dist/TTT (Linux/macOS)
 ```
 
 Al crear y subir un tag de versión (`git tag v1.0.0 && git push --tags`), GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) compila y publica automáticamente los binarios para **Windows, Linux y macOS**.
