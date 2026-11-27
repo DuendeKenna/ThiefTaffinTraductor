@@ -1,0 +1,1210 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CopyCheck,
+  Eye,
+  Flag,
+  Layers,
+  Search,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import { api } from '../api';
+import type { CorpusHit, ReplacementRule, ReviewFlag, Segment } from '../types';
+import {
+  applyReplacementRulesClient,
+  tokenizeWithReplacementRules,
+} from '../utils/replacements';
+
+interface Props {
+  projectId: number;
+  registers: Record<string, { label: string; guidance: string }>;
+  replacementRules: ReplacementRule[];
+  hasApiKey: boolean;
+  onProjectMutated: () => void;
+  onOpenSettings: () => void;
+  onQuickAddGlossary: (termEn: string, termEs?: string) => void;
+  onOpenReplaceForWord: (findText: string) => void;
+  onEditReplacementRule: (rule: ReplacementRule) => void;
+  onReplacementRulesChanged: (rules: ReplacementRule[]) => void;
+  notify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
+}
+
+const CATEGORIES = [
+  { id: '', label: 'Todo' },
+  { id: 'goals', label: 'Objetivos' },
+  { id: 'books', label: 'Libros y Notas' },
+  { id: 'objects', label: 'Objetos / Inv.' },
+  { id: 'titles', label: 'Títulos' },
+  { id: 'subtitles', label: 'Subtítulos .SUB' },
+];
+
+export const EditorWorkspace: React.FC<Props> = ({
+  projectId,
+  registers,
+  replacementRules,
+  hasApiKey,
+  onProjectMutated,
+  onOpenSettings,
+  onQuickAddGlossary,
+  onOpenReplaceForWord,
+  onEditReplacementRule,
+  onReplacementRulesChanged,
+  notify,
+}) => {
+  const [segments, setSegments] = useState<Segment[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [translating, setTranslating] = useState(false);
+
+  // Filters
+  const [category, setCategory] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [onlyReview, setOnlyReview] = useState(false);
+  const [hideBaseMatches, setHideBaseMatches] = useState(true);
+  const [search, setSearch] = useState('');
+
+  // Selected segment & draft state
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [draftEs, setDraftEs] = useState('');
+  const [draftRegister, setDraftRegister] = useState('garrett');
+  const [draftNote, setDraftNote] = useState('');
+  const [draftNeedsReview, setDraftNeedsReview] = useState(false);
+  const [draftFlags, setDraftFlags] = useState<ReviewFlag[]>([]);
+  const [showParchmentPreview, setShowParchmentPreview] = useState(true);
+
+  // Manual "A VER" quick form & Term Propagation mini-drawer
+  const [manualFlagEn, setManualFlagEn] = useState('');
+  const [manualFlagReason, setManualFlagReason] = useState('');
+  const [showManualFlagBox, setShowManualFlagBox] = useState(false);
+
+  // Quick selection lookup from English source
+  const [selectedSourceSnippet, setSelectedSourceSnippet] = useState('');
+  const [quickCorpusHits, setQuickCorpusHits] = useState<CorpusHit[] | null>(null);
+
+  // Quick selection from Spanish translation -> convert to Replacement Dictionary rule!
+  const [selectedTargetSnippet, setSelectedTargetSnippet] = useState('');
+  const [quickReplaceWith, setQuickReplaceWith] = useState('');
+
+  // Propagate modal inline
+  const [propFindEs, setPropFindEs] = useState('');
+  const [propReplaceEs, setPropReplaceEs] = useState('');
+  const [propTermEn, setPropTermEn] = useState('');
+  const [showPropagateBox, setShowPropagateBox] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const fetchSegments = async (keepSelection = true) => {
+    setLoading(true);
+    try {
+      const res = await api.listSegments(projectId, {
+        category,
+        status: statusFilter,
+        only_needs_review: onlyReview,
+        hide_base_matches: hideBaseMatches,
+        search,
+      });
+      setSegments(res.segments);
+      if (res.segments.length > 0) {
+        if (!keepSelection || !res.segments.some((s) => s.id === selectedId)) {
+          selectSegmentObj(res.segments[0]);
+        } else {
+          const fresh = res.segments.find((s) => s.id === selectedId);
+          if (fresh) selectSegmentObj(fresh);
+        }
+      } else {
+        setSelectedId(null);
+      }
+    } catch (err: any) {
+      notify(err.message || 'Error al cargar segmentos', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchSegments(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, category, statusFilter, onlyReview, hideBaseMatches]);
+
+  // Debounced search
+  useEffect(() => {
+    const t = setTimeout(() => {
+      fetchSegments(true);
+    }, 220);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
+
+  const selectSegmentObj = (seg: Segment) => {
+    setSelectedId(seg.id);
+    setDraftEs(seg.target_es);
+    setDraftRegister(seg.register_hint || 'garrett');
+    setDraftNote(seg.translator_note || '');
+    setDraftNeedsReview(Boolean(seg.needs_review));
+    setDraftFlags(seg.review_flags || []);
+    setSelectedSourceSnippet('');
+    setSelectedTargetSnippet('');
+    setQuickReplaceWith('');
+    setQuickCorpusHits(null);
+    setShowManualFlagBox(false);
+  };
+
+  const selectedSegment = useMemo(
+    () => segments.find((s) => s.id === selectedId) || null,
+    [segments, selectedId]
+  );
+
+  // Sibling pages/entries of the same file (for multi-page books & paired mission goals!)
+  const fileSiblings = useMemo(() => {
+    if (!selectedSegment) return [];
+    return segments.filter((s) => s.file_rel_path === selectedSegment.file_rel_path);
+  }, [segments, selectedSegment]);
+
+  // Live client-side number check
+  const missingNumbers = useMemo(() => {
+    if (!selectedSegment || !draftEs.trim()) return [];
+    const extractNums = (txt: string) =>
+      (txt.match(/\b\d[\d,.]*\b/g) || []).map((m) => m.replace(/^(\d{1,3})[,.](\d{3})$/, '$1$2'));
+    const srcNums = extractNums(selectedSegment.source_en);
+    const dstNums = extractNums(draftEs);
+    return srcNums.filter((n) => !dstNums.includes(n));
+  }, [selectedSegment, draftEs]);
+
+  const navigateRelative = (delta: number) => {
+    if (!selectedSegment || segments.length === 0) return;
+    const idx = segments.findIndex((s) => s.id === selectedSegment.id);
+    const nextIdx = Math.max(0, Math.min(segments.length - 1, idx + delta));
+    if (nextIdx !== idx) {
+      selectSegmentObj(segments[nextIdx]);
+    }
+  };
+
+  const jumpToNextReview = () => {
+    if (segments.length === 0) return;
+    const curIdx = selectedSegment ? segments.findIndex((s) => s.id === selectedSegment.id) : -1;
+    const after = segments.slice(curIdx + 1).find((s) => s.needs_review === 1);
+    const wrap = segments.find((s) => s.needs_review === 1);
+    const target = after || wrap;
+    if (target) {
+      selectSegmentObj(target);
+    } else {
+      notify('No hay segmentos marcados "A VER" en la vista actual.', 'info');
+    }
+  };
+
+  const handleSave = async (approveAndAdvance: boolean, forceNeedsReview?: boolean) => {
+    if (!selectedSegment) return;
+    const finalReview = forceNeedsReview !== undefined ? forceNeedsReview : approveAndAdvance ? false : draftNeedsReview;
+    const finalStatus = finalReview ? 'needs_review' : 'approved';
+
+    try {
+      const res = await api.updateSegment(selectedSegment.id, {
+        target_es: draftEs,
+        status: finalStatus,
+        needs_review: finalReview,
+        review_flags: draftFlags,
+        translator_note: draftNote,
+        register_hint: draftRegister,
+        record_learning: true,
+        propagate_template: true,
+      });
+
+      setSegments((prev) =>
+        prev.map((s) => (s.id === res.segment.id ? res.segment : s))
+      );
+      setDraftNeedsReview(Boolean(res.segment.needs_review));
+      setDraftFlags(res.segment.review_flags);
+
+      const extras: string[] = [];
+      if (res.learned_correction) extras.push('aprendido en Memoria de Estilo');
+      if (res.propagated_siblings > 0) extras.push(`propagado a +${res.propagated_siblings} notas gemelas`);
+      notify(
+        `Guardado${extras.length ? ` (${extras.join(', ')})` : ''}.`,
+        'success'
+      );
+      onProjectMutated();
+
+      if (res.propagated_siblings > 0) {
+        fetchSegments(true);
+      }
+
+      if (approveAndAdvance) {
+        navigateRelative(1);
+      }
+    } catch (err: any) {
+      notify(err.message || 'Error al guardar segmento', 'error');
+    }
+  };
+
+  const handleQuickToggleReview = async () => {
+    if (!selectedSegment) return;
+    const nextVal = !draftNeedsReview;
+    setDraftNeedsReview(nextVal);
+    try {
+      const res = await api.toggleReview(selectedSegment.id, {
+        needs_review: nextVal,
+        flagged_term_en: selectedSourceSnippet || '',
+        reason: nextVal ? 'Marcado manualmente para revisión (A VER)' : '',
+      });
+      setDraftFlags(res.review_flags);
+      setSegments((prev) =>
+        prev.map((s) =>
+          s.id === selectedSegment.id
+            ? { ...s, needs_review: nextVal ? 1 : 0, status: res.status as Segment['status'], review_flags: res.review_flags }
+            : s
+        )
+      );
+      onProjectMutated();
+      notify(nextVal ? 'Marcado como "A VER"' : 'Marca "A VER" resuelta', 'info');
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const handleAddManualFlag = async () => {
+    if (!selectedSegment) return;
+    const newFlag: ReviewFlag = {
+      term_en: manualFlagEn.trim() || selectedSourceSnippet || 'Fragmento',
+      term_es: '',
+      alternatives: [],
+      reason: manualFlagReason.trim() || 'Revisar adaptación argentina / lore',
+      resolved: false,
+    };
+    const nextFlags = [...draftFlags, newFlag];
+    setDraftFlags(nextFlags);
+    setDraftNeedsReview(true);
+    setManualFlagEn('');
+    setManualFlagReason('');
+    setShowManualFlagBox(false);
+    await api.updateSegment(selectedSegment.id, {
+      target_es: draftEs,
+      status: 'needs_review',
+      needs_review: true,
+      review_flags: nextFlags,
+      translator_note: draftNote,
+      register_hint: draftRegister,
+      record_learning: false,
+    });
+    fetchSegments(true);
+    onProjectMutated();
+    notify('Marca "A VER" agregada al segmento.', 'info');
+  };
+
+  const applyAlternativeChip = (flagIndex: number, chosenAlt: string) => {
+    const flag = draftFlags[flagIndex];
+    if (!flag) return;
+    let updatedDraft = draftEs;
+    if (flag.term_es && updatedDraft.toLowerCase().includes(flag.term_es.toLowerCase())) {
+      const rx = new RegExp(flag.term_es.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      updatedDraft = updatedDraft.replace(rx, chosenAlt);
+    } else {
+      updatedDraft = updatedDraft ? `${updatedDraft} ${chosenAlt}` : chosenAlt;
+    }
+    setDraftEs(updatedDraft);
+    const nextFlags = draftFlags.map((f, idx) =>
+      idx === flagIndex ? { ...f, term_es: chosenAlt, resolved: true } : f
+    );
+    setDraftFlags(nextFlags);
+  };
+
+  const handleResolveLocal = async () => {
+    try {
+      const res = await api.resolveLocal(projectId, category);
+      notify(
+        `Diccionario Local resolvió ${res.resolved_count} textos simples sin IA` +
+          (res.flagged_review ? ` (${res.flagged_review} marcados A VER por precaución)` : '') +
+          '.',
+        res.resolved_count > 0 ? 'success' : 'info'
+      );
+      onProjectMutated();
+      await fetchSegments(true);
+    } catch (err: any) {
+      notify(err.message || 'Error en diccionario local', 'error');
+    }
+  };
+
+  const handleTranslateCurrentFileOrBatch = async (mode: 'file' | 'category' | 'all_pending') => {
+    if (!hasApiKey) {
+      onOpenSettings();
+      return;
+    }
+    setTranslating(true);
+    try {
+      let payload: { segment_ids?: number[]; category?: string; only_pending?: boolean; max_segments?: number } = {};
+      if (mode === 'file' && selectedSegment) {
+        const ids = fileSiblings.map((s) => s.id);
+        payload = { segment_ids: ids.length ? ids : [selectedSegment.id], only_pending: false };
+      } else if (mode === 'category') {
+        payload = { category: category || undefined, only_pending: true, max_segments: 50 };
+      } else {
+        payload = { only_pending: true, max_segments: 80 };
+      }
+
+      const res = await api.translateBatch(projectId, payload);
+      notify(
+        (res.local_resolved ? `Diccionario resolvió ${res.local_resolved} simples + ` : '') +
+          `Gemini tradujo ${res.translated_count} segmentos` +
+          (res.propagated_templates ? ` (+${res.propagated_templates} notas por plantilla)` : '') +
+          (res.needs_review_count ? ` • ${res.needs_review_count} marcados "A VER"` : ''),
+        'success'
+      );
+      onProjectMutated();
+      await fetchSegments(true);
+    } catch (err: any) {
+      notify(err.message || 'Error en traducción con Gemini (ver botón Logs)', 'error');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleSourceMouseUp = () => {
+    const sel = window.getSelection()?.toString().trim() || '';
+    if (sel.length >= 2 && sel.length <= 60) {
+      setSelectedSourceSnippet(sel);
+    }
+  };
+
+  const handleTargetSelect = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const sel = el.value.substring(el.selectionStart, el.selectionEnd).trim();
+    if (sel.length >= 2 && sel.length <= 60) {
+      setSelectedTargetSnippet(sel);
+    }
+  };
+
+  const handleQuickSaveReplacement = async () => {
+    if (!selectedTargetSnippet.trim()) return;
+    try {
+      const res = await api.upsertReplacement({
+        find_text: selectedTargetSnippet.trim(),
+        replace_text: quickReplaceWith.trim(),
+        match_whole_word: true,
+        preserve_case: true,
+        enabled: true,
+        notes: 'Agregado rápido desde la traducción',
+      });
+      onReplacementRulesChanged(res.rules);
+      setDraftEs((prev) => applyReplacementRulesClient(prev, res.rules));
+      notify(
+        `Agregado a Reemplazar: "${selectedTargetSnippet.trim()}" → "${quickReplaceWith.trim()}"`,
+        'success'
+      );
+      setSelectedTargetSnippet('');
+      setQuickReplaceWith('');
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const liveTunedPreview = useMemo(
+    () => applyReplacementRulesClient(draftEs, replacementRules, selectedSegment?.category || ''),
+    [draftEs, replacementRules, selectedSegment?.category]
+  );
+
+  const previewTokens = useMemo(() => {
+    const fontNormalized =
+      selectedSegment?.category === 'books'
+        ? liveTunedPreview
+            .replace(/[¡¿]/g, '')
+            .replace(/Á/g, 'A')
+            .replace(/É/g, 'E')
+            .replace(/Í/g, 'I')
+            .replace(/Ó/g, 'O')
+            .replace(/Ú/g, 'U')
+        : liveTunedPreview.replace(/¡/g, '');
+    return tokenizeWithReplacementRules(fontNormalized, replacementRules, selectedSegment?.category || '');
+  }, [liveTunedPreview, replacementRules, selectedSegment?.category]);
+
+  const lookupSnippetInCorpus = async () => {
+    if (!selectedSourceSnippet) return;
+    try {
+      const res = await api.searchCorpus(selectedSourceSnippet);
+      setQuickCorpusHits(res.results.slice(0, 6));
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const executePropagate = async () => {
+    if (!propFindEs.trim() || !propReplaceEs.trim()) return;
+    try {
+      const res = await api.propagateTerm(projectId, {
+        find_es: propFindEs,
+        replace_es: propReplaceEs,
+        term_en_for_glossary: propTermEn,
+        save_to_glossary: Boolean(propTermEn.trim()),
+      });
+      notify(`Reemplazo aplicado en ${res.updated_segments} segmentos de la misión.`, 'success');
+      setShowPropagateBox(false);
+      await fetchSegments(true);
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  // Global keyboard shortcuts for fast CAT editing
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleSave(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSave(false);
+      } else if (e.altKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        handleQuickToggleReview();
+      } else if (e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        jumpToNextReview();
+      } else if (e.altKey && e.key === 'ArrowDown') {
+        e.preventDefault();
+        navigateRelative(1);
+      } else if (e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        navigateRelative(-1);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const statusBadge = (seg: Segment) => {
+    if (seg.needs_review) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+          <Flag className="w-3 h-3" /> A VER
+        </span>
+      );
+    }
+    switch (seg.status) {
+      case 'approved':
+        return (
+          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            Aprobado
+          </span>
+        );
+      case 'ai_draft':
+        return (
+          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">
+            IA
+          </span>
+        );
+      case 'base_match':
+        return (
+          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+            Juego Base
+          </span>
+        );
+      default:
+        return (
+          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-700/60 text-slate-400">
+            Pendiente
+          </span>
+        );
+    }
+  };
+
+  const reviewCountInList = useMemo(
+    () => segments.filter((s) => s.needs_review === 1).length,
+    [segments]
+  );
+
+  return (
+    <div className="flex flex-col h-[calc(100vh-64px)]">
+      {/* Top Filter & Batch AI Action Bar */}
+      <div className="bg-[#121621] border-b border-slate-800/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        {/* Category pills */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setCategory(c.id)}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                category === c.id
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-slate-800/60 text-slate-300 hover:bg-slate-800 border border-transparent'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Search + Status & "A VER" Priority Filter */}
+        <div className="flex items-center gap-2 flex-wrap flex-1 justify-end">
+          <div className="relative min-w-[230px] max-w-xs flex-1">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              ref={searchInputRef}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar inglés, español, clave o archivo... (Ctrl+F)"
+              className="w-full bg-[#0b0d13] border border-slate-700/80 focus:border-amber-500/60 rounded-md pl-8 pr-3 py-1.5 text-xs text-slate-100 outline-none"
+            />
+          </div>
+
+          <button
+            onClick={() => setOnlyReview(!onlyReview)}
+            title="Filtrar solo elementos marcados 'A VER' (Alt+R salta al próximo)"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border transition cursor-pointer ${
+              onlyReview
+                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm shadow-amber-500/20'
+                : 'bg-amber-500/10 text-amber-300 border-amber-500/35 hover:bg-amber-500/20'
+            }`}
+          >
+            <Flag className="w-3.5 h-3.5" />
+            A VER {reviewCountInList > 0 ? `(${reviewCountInList})` : ''}
+          </button>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="bg-[#0b0d13] border border-slate-700/80 rounded-md px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+          >
+            <option value="">Todos los estados</option>
+            <option value="pending">Pendientes</option>
+            <option value="ai_draft">Borrador IA</option>
+            <option value="needs_review">Con revisión A VER</option>
+            <option value="approved">Aprobados</option>
+            <option value="base_match">Match Juego Base</option>
+          </select>
+
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 bg-slate-800/50 px-2.5 py-1.5 rounded-md border border-slate-700/60 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={hideBaseMatches}
+              onChange={(e) => setHideBaseMatches(e.target.checked)}
+              className="accent-amber-500"
+            />
+            Solo textos nuevos FM
+          </label>
+
+          <button
+            onClick={handleResolveLocal}
+            title="Traduce al instante ítems simples, llaves, flechas, placas y coincidencias de Glosario/T1/T2 sin gastar IA"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Diccionario Local (sin IA)
+          </button>
+
+          <button
+            onClick={() => handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending')}
+            disabled={translating}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {translating
+              ? 'Traduciendo con Gemini...'
+              : category
+              ? 'Traducir pendientes de categoría'
+              : 'Traducir pendientes con Gemini'}
+          </button>
+        </div>
+      </div>
+
+      {/* Split Workspace */}
+      <div className="flex-1 grid grid-cols-12 min-h-0">
+        {/* LEFT PANE: Scannable Segment List */}
+        <div className="col-span-5 lg:col-span-4 border-r border-slate-800/80 bg-[#0e111a] overflow-y-auto">
+          {loading ? (
+            <div className="p-8 text-center text-xs text-slate-400">Cargando textos de la misión...</div>
+          ) : segments.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No hay segmentos que coincidan con el filtro actual.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/60">
+              {segments.map((seg) => {
+                const active = seg.id === selectedId;
+                const hasError = seg.issues?.some((i) => i.level === 'error');
+                return (
+                  <button
+                    key={seg.id}
+                    onClick={() => selectSegmentObj(seg)}
+                    className={`w-full text-left px-3.5 py-3 transition block cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/12 border-l-2 border-l-amber-400'
+                        : 'hover:bg-slate-800/40 border-l-2 border-l-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[11px] font-mono text-amber-300/90 truncate">
+                          {seg.file_rel_path}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-500">• {seg.entry_key}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {seg.template_group && (
+                          <span
+                            title="Grupo de plantilla con código numérico variable (se propaga automáticamente)"
+                            className="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                          >
+                            Plantilla
+                          </span>
+                        )}
+                        {hasError && <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />}
+                        {statusBadge(seg)}
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">{seg.source_en}</p>
+                    {seg.target_es && (
+                      <p className="text-xs text-emerald-300/90 line-clamp-2 mt-1 leading-relaxed">
+                        {applyReplacementRulesClient(seg.target_es, replacementRules, seg.category)}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT PANE: Deep Contextual Editor + "A VER" Assistant */}
+        <div className="col-span-7 lg:col-span-8 bg-[#0b0d13] overflow-y-auto flex flex-col">
+          {!selectedSegment ? (
+            <div className="flex-1 flex items-center justify-center text-sm text-slate-500">
+              Seleccioná un texto a la izquierda para editarlo.
+            </div>
+          ) : (
+            <div className="p-5 space-y-4 max-w-5xl w-full mx-auto">
+              {/* Editor Top Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#131824] border border-slate-800 rounded-lg px-4 py-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-mono text-amber-400 font-semibold">
+                      {selectedSegment.file_rel_path}
+                    </span>
+                    <span className="text-xs font-mono text-slate-400">[{selectedSegment.entry_key}]</span>
+                    {selectedSegment.template_group && (
+                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                        <Layers className="w-3 h-3" /> Vinculado a notas gemelas (conserva cada código)
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <label className="text-[11px] text-slate-400">Registro / Facción:</label>
+                    <select
+                      value={draftRegister}
+                      onChange={(e) => setDraftRegister(e.target.value)}
+                      className="bg-[#0b0d13] border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 outline-none"
+                    >
+                      {Object.entries(registers).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={() => handleTranslateCurrentFileOrBatch('file')}
+                    disabled={translating}
+                    title="Traduce todas las páginas/entradas de este archivo juntas manteniendo cohesión narrativa"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 cursor-pointer disabled:opacity-50"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    {fileSiblings.length > 1
+                      ? `Traducir archivo completo (${fileSiblings.length} págs.)`
+                      : 'Traducir con Gemini'}
+                  </button>
+
+                  <button
+                    onClick={handleQuickToggleReview}
+                    title="Atajo: Alt+M"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border transition cursor-pointer ${
+                      draftNeedsReview
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-800 text-amber-300 border-amber-500/30 hover:bg-amber-500/15'
+                    }`}
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    {draftNeedsReview ? 'Marcado A VER (Alt+M)' : 'Marcar A VER (Alt+M)'}
+                  </button>
+
+                  <div className="flex items-center border border-slate-700 rounded-md overflow-hidden">
+                    <button
+                      onClick={() => navigateRelative(-1)}
+                      title="Anterior (Alt+↑)"
+                      className="p-1.5 bg-slate-800/70 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => navigateRelative(1)}
+                      title="Siguiente (Alt+↓)"
+                      className="p-1.5 bg-slate-800/70 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Multi-page book / paired goal sibling strip */}
+              {fileSiblings.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <span className="text-[11px] text-slate-400 mr-1 shrink-0">En este archivo:</span>
+                  {fileSiblings.map((sib) => (
+                    <button
+                      key={sib.id}
+                      onClick={() => selectSegmentObj(sib)}
+                      className={`px-2.5 py-1 rounded text-xs font-mono shrink-0 border cursor-pointer ${
+                        sib.id === selectedSegment.id
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-semibold'
+                          : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      {sib.entry_key}
+                      {sib.needs_review ? ' 🚩' : sib.target_es ? ' ✓' : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Source English Box + Selection Quick Tools */}
+              <div className="bg-[#121622] border border-slate-800 rounded-lg p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Texto Original (Inglés) — seleccioná cualquier palabra para consultar Lore o marcar A VER
+                  </span>
+                  <span className="text-[11px] text-slate-500">{selectedSegment.source_en.length} caract.</span>
+                </div>
+                <div
+                  onMouseUp={handleSourceMouseUp}
+                  className="text-sm text-slate-100 whitespace-pre-wrap leading-relaxed font-serif bg-[#0b0e16] p-3.5 rounded border border-slate-800/90 select-text"
+                >
+                  {selectedSegment.source_en}
+                </div>
+
+                {selectedSourceSnippet && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 bg-slate-900/90 border border-slate-700/80 rounded-md px-3 py-2">
+                    <span className="text-xs text-amber-300 font-medium">
+                      Selección: "{selectedSourceSnippet}"
+                    </span>
+                    <button
+                      onClick={lookupSnippetInCorpus}
+                      className="px-2.5 py-1 rounded text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/30 cursor-pointer"
+                    >
+                      🔍 Buscar en Corpus T1/T2
+                    </button>
+                    <button
+                      onClick={() => {
+                        setManualFlagEn(selectedSourceSnippet);
+                        setShowManualFlagBox(true);
+                      }}
+                      className="px-2.5 py-1 rounded text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 hover:bg-amber-500/30 cursor-pointer"
+                    >
+                      🚩 Marcar término "A VER"
+                    </button>
+                    <button
+                      onClick={() => onQuickAddGlossary(selectedSourceSnippet)}
+                      className="px-2.5 py-1 rounded text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 cursor-pointer"
+                    >
+                      📖 Fijar en Glosario
+                    </button>
+                  </div>
+                )}
+
+                {quickCorpusHits && (
+                  <div className="mt-2.5 bg-[#0b0e16] border border-indigo-500/30 rounded-md p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-indigo-300">
+                        Cómo se tradujo "{selectedSourceSnippet}" en Thief 1 &amp; 2 originales:
+                      </span>
+                      <button
+                        onClick={() => setQuickCorpusHits(null)}
+                        className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        Cerrar
+                      </button>
+                    </div>
+                    {quickCorpusHits.length === 0 ? (
+                      <p className="text-xs text-slate-400">Sin coincidencias exactas en el juego base.</p>
+                    ) : (
+                      quickCorpusHits.map((h) => (
+                        <div key={h.id} className="text-xs border-t border-slate-800 pt-1.5">
+                          <span className="text-[10px] font-mono text-slate-400">
+                            [{h.game} • {h.file_key} • {h.entry_key}]
+                          </span>
+                          {h.text_en && <p className="text-slate-400 line-clamp-2">EN: {h.text_en}</p>}
+                          <p className="text-emerald-300 line-clamp-2">ES: {h.text_es}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Existing Spanish Reference Box (shown for Base Games T1/T2 or FMs with prior Spanish translation) */}
+              {selectedSegment.reference_es && selectedSegment.reference_es.trim() && (
+                <div className="bg-indigo-950/20 border border-indigo-500/35 rounded-lg p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+                      Referencia en Español Existente (Juego Original / Tradu previa — usada por Gemini al adaptar)
+                    </span>
+                    <button
+                      onClick={() => setDraftEs(selectedSegment.reference_es || '')}
+                      className="px-2.5 py-1 rounded text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-500/40 cursor-pointer"
+                    >
+                      Copiar a mi traducción
+                    </button>
+                  </div>
+                  <div className="text-xs text-indigo-100/90 whitespace-pre-wrap leading-relaxed bg-[#0b0e16] p-3 rounded border border-indigo-500/20">
+                    {selectedSegment.reference_es}
+                  </div>
+                </div>
+              )}
+
+              {/* "A VER" Interactive Review Flags Panel */}
+              {(draftFlags.length > 0 || showManualFlagBox) && (
+                <div className="bg-amber-950/20 border border-amber-500/40 rounded-lg p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Flag className="w-4 h-4 text-amber-400" />
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                        Puntos marcados "A VER" en este texto ({draftFlags.length})
+                      </h4>
+                    </div>
+                    <button
+                      onClick={() => setShowManualFlagBox(!showManualFlagBox)}
+                      className="text-xs text-amber-300 hover:underline cursor-pointer"
+                    >
+                      + Agregar nota "A VER"
+                    </button>
+                  </div>
+
+                  {showManualFlagBox && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2 bg-[#0b0d13] p-3 rounded border border-amber-500/30">
+                      <input
+                        value={manualFlagEn}
+                        onChange={(e) => setManualFlagEn(e.target.value)}
+                        placeholder="Término o frase en inglés..."
+                        className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100"
+                      />
+                      <input
+                        value={manualFlagReason}
+                        onChange={(e) => setManualFlagReason(e.target.value)}
+                        placeholder="Motivo o duda a resolver..."
+                        className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100"
+                      />
+                      <button
+                        onClick={handleAddManualFlag}
+                        className="bg-amber-500 text-slate-950 font-semibold rounded px-3 py-1.5 text-xs cursor-pointer"
+                      >
+                        Guardar marca A VER
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-2.5">
+                    {draftFlags.map((flag, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-[#0e121b] border border-amber-500/25 rounded-md p-3 flex flex-col gap-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="text-xs font-mono font-semibold text-amber-200">
+                              "{flag.term_en}"
+                            </span>
+                            {flag.term_es && (
+                              <span className="text-xs text-emerald-300 ml-2">→ "{flag.term_es}"</span>
+                            )}
+                            <p className="text-xs text-slate-400 mt-0.5">{flag.reason}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {flag.term_es && (
+                              <button
+                                onClick={() => {
+                                  setPropFindEs(flag.term_es);
+                                  setPropReplaceEs(flag.term_es);
+                                  setPropTermEn(flag.term_en);
+                                  setShowPropagateBox(true);
+                                }}
+                                className="text-[11px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                              >
+                                Propagar / Glosario
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {flag.alternatives && flag.alternatives.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] text-slate-400">Alternativas sugeridas (clic para aplicar):</span>
+                            {flag.alternatives.map((alt, aIdx) => (
+                              <button
+                                key={aIdx}
+                                onClick={() => applyAlternativeChip(idx, alt)}
+                                className="px-2.5 py-0.5 rounded-full text-xs bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 transition cursor-pointer"
+                              >
+                                {alt}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Optional Propagate Term Box */}
+              {showPropagateBox && (
+                <div className="bg-[#131926] border border-sky-500/40 rounded-lg p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-sky-300">
+                      Propagar término en toda la misión y fijar en el Glosario
+                    </span>
+                    <button
+                      onClick={() => setShowPropagateBox(false)}
+                      className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                    <input
+                      value={propTermEn}
+                      onChange={(e) => setPropTermEn(e.target.value)}
+                      placeholder="Inglés original (p/ Glosario)"
+                      className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={propFindEs}
+                      onChange={(e) => setPropFindEs(e.target.value)}
+                      placeholder="Texto actual en español"
+                      className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={propReplaceEs}
+                      onChange={(e) => setPropReplaceEs(e.target.value)}
+                      placeholder="Reemplazar por..."
+                      className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      onClick={executePropagate}
+                      className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded px-3 py-1.5 text-xs cursor-pointer"
+                    >
+                      Aplicar en toda la FM
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Target Argentine Spanish Editor */}
+              <div className="bg-[#121622] border border-slate-800 rounded-lg p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                    Traducción Editable (Español Argentino — Lore Thief)
+                  </span>
+                  <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                    <span>
+                      {draftEs.length} caract. ({draftEs.split('\n').length} líneas)
+                    </span>
+                    <button
+                      onClick={() => {
+                        setManualFlagEn('');
+                        setShowManualFlagBox(true);
+                      }}
+                      className="text-amber-300 hover:underline cursor-pointer"
+                    >
+                      + Nota A VER
+                    </button>
+                    <button
+                      onClick={() => setShowPropagateBox(!showPropagateBox)}
+                      className="text-sky-300 hover:underline cursor-pointer"
+                    >
+                      Propagar término
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  ref={textareaRef}
+                  value={draftEs}
+                  onChange={(e) => setDraftEs(e.target.value)}
+                  onMouseUp={handleTargetSelect}
+                  onKeyUp={handleTargetSelect}
+                  rows={Math.max(5, Math.min(14, draftEs.split('\n').length + 2))}
+                  placeholder="Escribí o generá con Gemini la traducción al español argentino... (seleccioná cualquier palabra para agregarla al diccionario de Reemplazar)"
+                  className="w-full bg-[#090b10] border border-slate-700 focus:border-amber-500 rounded-md p-3.5 text-sm text-slate-100 leading-relaxed outline-none font-sans resize-y"
+                />
+
+                {selectedTargetSnippet && (
+                  <div className="flex flex-wrap items-center gap-2 bg-teal-950/30 border border-teal-500/40 rounded-md px-3 py-2">
+                    <span className="text-xs text-teal-200 font-medium">
+                      Palabra seleccionada: <code className="font-mono font-bold">"{selectedTargetSnippet}"</code>
+                    </span>
+                    <input
+                      value={quickReplaceWith}
+                      onChange={(e) => setQuickReplaceWith(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleQuickSaveReplacement())}
+                      placeholder="Reemplazar siempre por..."
+                      className="bg-[#090b10] border border-teal-500/40 rounded px-2.5 py-1 text-xs text-slate-100 outline-none min-w-[160px]"
+                    />
+                    <button
+                      onClick={handleQuickSaveReplacement}
+                      className="px-2.5 py-1 rounded text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-slate-950 cursor-pointer"
+                    >
+                      Guardar en Reemplazar
+                    </button>
+                    <button
+                      onClick={() => onOpenReplaceForWord(selectedTargetSnippet)}
+                      className="px-2.5 py-1 rounded text-xs bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/30 cursor-pointer"
+                    >
+                      Abrir en pestaña Reemplazar
+                    </button>
+                    <button
+                      onClick={() => setSelectedTargetSnippet('')}
+                      className="text-xs text-slate-400 hover:text-slate-200 ml-auto cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+
+                {/* Real-time Gameplay & Font Warnings */}
+                {(missingNumbers.length > 0 || (selectedSegment.issues && selectedSegment.issues.length > 0)) && (
+                  <div className="space-y-1.5">
+                    {missingNumbers.length > 0 && (
+                      <div className="flex items-center gap-2 text-xs bg-rose-500/15 border border-rose-500/40 text-rose-200 px-3 py-2 rounded">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                        <span>
+                          <strong>¡Atención código/número de juego!</strong> En el original figura{' '}
+                          <code className="font-mono bg-rose-950 px-1 rounded">{missingNumbers.join(', ')}</code> y no
+                          aparece igual en la traducción.
+                        </span>
+                      </div>
+                    )}
+                    {selectedSegment.issues
+                      ?.filter((i) => i.code !== 'missing_number')
+                      .map((iss, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center gap-2 text-xs bg-amber-500/10 border border-amber-500/30 text-amber-200 px-3 py-2 rounded"
+                        >
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>{iss.message}</span>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                {/* Translator note + Save / Approve Action Row */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <input
+                    value={draftNote}
+                    onChange={(e) => setDraftNote(e.target.value)}
+                    placeholder="Nota del traductor (contexto, razón del giro argentino, etc.)..."
+                    className="flex-1 min-w-[220px] bg-[#090b10] border border-slate-800 rounded px-3 py-1.5 text-xs text-slate-300 outline-none"
+                  />
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleSave(false, true)}
+                      className="px-3 py-2 rounded-md text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer"
+                    >
+                      Guardar como "A VER"
+                    </button>
+                    <button
+                      onClick={() => handleSave(false)}
+                      title="Atajo: Ctrl+S"
+                      className="px-3 py-2 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Guardar (Ctrl+S)
+                    </button>
+                    <button
+                      onClick={() => handleSave(true, false)}
+                      title="Aprueba el segmento, guarda tu ajuste en la Memoria de Estilo y avanza al siguiente (Ctrl+Enter)"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      Aprobar y Siguiente (Ctrl+Enter)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Live In-Game Parchment / Font Preview */}
+              {draftEs.trim() && (
+                <div className="bg-[#121622] border border-slate-800 rounded-lg p-4">
+                  <div className="flex items-center justify-between mb-2">
+                    <button
+                      onClick={() => setShowParchmentPreview(!showParchmentPreview)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300/90 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Vista Previa In-Game ({selectedSegment.category === 'books' ? 'Pergamino TEXTFONT.FON — sin ¿ ni ¡' : 'HUD / Objetivos FONTAA.FON'})
+                    </button>
+                    <span className="text-[11px] text-slate-500">Codificación binaria: Thief-MXP-ES (ñ=0xA5)</span>
+                  </div>
+                  {showParchmentPreview && (
+                    <div className="space-y-2">
+                      <div
+                        className={
+                          selectedSegment.category === 'books'
+                            ? 'parchment-preview rounded-md p-5 max-w-xl mx-auto whitespace-pre-wrap text-[15px] leading-relaxed'
+                            : 'bg-black/85 border border-amber-500/30 rounded-md p-4 text-amber-100 font-serif whitespace-pre-wrap text-sm'
+                        }
+                      >
+                        {previewTokens.map((tok, tIdx) =>
+                          tok.rule ? (
+                            <button
+                              key={tIdx}
+                              type="button"
+                              onClick={() => onEditReplacementRule(tok.rule!)}
+                              title={`Palabra de diccionario de reemplazos ("${tok.rule.find_text}" → "${tok.rule.replace_text}"). Clic para editar en la pestaña Reemplazar.`}
+                              className={
+                                selectedSegment.category === 'books'
+                                  ? 'inline px-1 rounded bg-teal-900/20 text-teal-950 font-semibold border-b-2 border-teal-700 hover:bg-teal-700/30 transition cursor-pointer'
+                                  : 'inline px-1 rounded bg-teal-500/25 text-teal-200 font-semibold border-b border-teal-400 hover:bg-teal-500/40 transition cursor-pointer'
+                              }
+                            >
+                              {tok.text}
+                            </button>
+                          ) : (
+                            <React.Fragment key={tIdx}>{tok.text}</React.Fragment>
+                          )
+                        )}
+                      </div>
+                      {previewTokens.some((t) => t.rule) && (
+                        <p className="text-[11px] text-teal-300/90 text-center">
+                          Las palabras destacadas pertenecen al diccionario <strong>Reemplazar</strong> — hacé clic en
+                          cualquiera para editar su regla.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Keyboard Shortcuts Legend */}
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 px-1">
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded text-slate-300">Ctrl+Enter</kbd> Aprobar, aprender y siguiente</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded text-slate-300">Alt+M</kbd> Marcar/Quitar A VER</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded text-slate-300">Alt+R</kbd> Ir al próximo A VER</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded text-slate-300">Alt+↑/↓</kbd> Anterior/Siguiente</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,417 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BookMarked,
+  BrainCircuit,
+  Download,
+  Edit3,
+  Film,
+  Flag,
+  FolderOpen,
+  KeyRound,
+  Replace,
+  ScrollText,
+} from 'lucide-react';
+import { api } from './api';
+import { EditorWorkspace } from './components/EditorWorkspace';
+import { LoreCorpusWorkspace } from './components/LoreCorpusWorkspace';
+import { MediaWorkspace } from './components/MediaWorkspace';
+import { ExportModal, FilesModal, FMBrowserModal, LogsModal, ModsModal, SettingsModal } from './components/Modals';
+import { ReplaceWorkspace } from './components/ReplaceWorkspace';
+import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
+import type { BootstrapResponse, ProjectSummary, ReplacementRule } from './types';
+
+type TabId = 'editor' | 'replace' | 'media' | 'lore' | 'style';
+
+export const App: React.FC = () => {
+  const [boot, setBoot] = useState<BootstrapResponse | null>(null);
+  const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>('editor');
+
+  // Modals
+  const [showSettings, setShowSettings] = useState(false);
+  const [showFMBrowser, setShowFMBrowser] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
+  const [showMods, setShowMods] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
+  const [quickGlossaryTermEn, setQuickGlossaryTermEn] = useState('');
+
+  // Replacement dictionary state shared between Editor and Replace tab
+  const [replacementRules, setReplacementRules] = useState<ReplacementRule[]>([]);
+  const [editingReplaceRule, setEditingReplaceRule] = useState<ReplacementRule | null>(null);
+  const [pendingReplaceFind, setPendingReplaceFind] = useState('');
+
+  // Toast notification
+  const [toast, setToast] = useState<{ msg: string; kind: 'success' | 'info' | 'error' } | null>(null);
+
+  const notify = (msg: string, kind: 'success' | 'info' | 'error' = 'info') => {
+    setToast({ msg, kind });
+    setTimeout(() => {
+      setToast((cur) => (cur?.msg === msg ? null : cur));
+    }, 4200);
+  };
+
+  const loadBootstrap = async () => {
+    try {
+      const [data, repRes] = await Promise.all([api.bootstrap(), api.listReplacements()]);
+      setBoot(data);
+      setReplacementRules(repRes.rules);
+      if (data.projects.length > 0) {
+        setActiveProject((prev) => {
+          if (!prev) return data.projects[0];
+          return data.projects.find((p) => p.id === prev.id) || data.projects[0];
+        });
+      }
+    } catch (err: any) {
+      notify(err.message || 'Error conectando con el servidor local', 'error');
+    }
+  };
+
+  useEffect(() => {
+    loadBootstrap();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const refreshActiveProject = async () => {
+    if (!activeProject) return;
+    const fresh = await api.getProject(activeProject.id);
+    setActiveProject(fresh);
+    setBoot((prev) =>
+      prev
+        ? {
+            ...prev,
+            projects: prev.projects.map((p) => (p.id === fresh.id ? fresh : p)),
+          }
+        : prev
+    );
+  };
+
+  const handleQuickAddGlossary = (termEn: string) => {
+    setQuickGlossaryTermEn(termEn);
+    setActiveTab('lore');
+  };
+
+  if (!boot) {
+    return (
+      <div className="min-h-screen bg-[#0b0d12] flex items-center justify-center text-sm text-amber-300">
+        Iniciando Keeper&apos;s Desk — Indexando corpus de Thief 1 &amp; Thief 2...
+      </div>
+    );
+  }
+
+  const stats = activeProject?.stats;
+
+  return (
+    <div className="min-h-screen bg-[#0b0d12] text-slate-100 flex flex-col">
+      {/* Top Studio Header */}
+      <header className="h-16 bg-[#10141f] border-b border-slate-800 px-4 flex items-center justify-between gap-4 shrink-0">
+        {/* Brand + Active Project Selector */}
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-amber-500/30 to-amber-700/20 border border-amber-500/40 flex items-center justify-center shrink-0">
+            <ScrollText className="w-5 h-5 text-amber-300" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                Keeper&apos;s Desk
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                ES-AR • Thief 1 &amp; 2
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 mt-0.5">
+              {boot.projects.length > 0 && activeProject ? (
+                <select
+                  value={activeProject.id}
+                  onChange={(e) => {
+                    const found = boot.projects.find((p) => p.id === Number(e.target.value));
+                    if (found) setActiveProject(found);
+                  }}
+                  className="bg-transparent text-sm font-semibold text-slate-100 outline-none max-w-[300px] truncate cursor-pointer"
+                >
+                  {boot.projects.map((p) => (
+                    <option key={p.id} value={p.id} className="bg-[#131824] text-slate-100">
+                      [{p.game}] {p.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs text-slate-400">Ninguna misión seleccionada</span>
+              )}
+
+              <button
+                onClick={() => setShowFMBrowser(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
+              >
+                <FolderOpen className="w-3 h-3" /> Cambiar / Importar FM
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Center Workspace Navigation Tabs */}
+        <nav className="flex items-center gap-1 bg-[#0b0d13] p-1 rounded-lg border border-slate-800">
+          <button
+            onClick={() => setActiveTab('editor')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              activeTab === 'editor'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            Mesa de Edición
+            {stats && stats.needs_review > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-slate-950 font-bold">
+                {stats.needs_review} A VER
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => {
+              setEditingReplaceRule(null);
+              setPendingReplaceFind('');
+              setActiveTab('replace');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              activeTab === 'replace'
+                ? 'bg-teal-500/20 text-teal-300 border border-teal-500/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Replace className="w-3.5 h-3.5" />
+            Reemplazar ({replacementRules.filter((r) => r.enabled).length})
+          </button>
+
+          <button
+            onClick={() => setActiveTab('media')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              activeTab === 'media'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5" />
+            Diálogos &amp; Video
+          </button>
+
+          <button
+            onClick={() => setActiveTab('lore')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              activeTab === 'lore'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BookMarked className="w-3.5 h-3.5" />
+            Lore &amp; Corpus ({boot.counts.corpus})
+          </button>
+
+          <button
+            onClick={() => setActiveTab('style')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              activeTab === 'style'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BrainCircuit className="w-3.5 h-3.5" />
+            Estilo Argentino
+          </button>
+        </nav>
+
+        {/* Right Progress + Export + API Settings */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          {stats && (
+            <div className="hidden xl:flex items-center gap-2 text-[11px] bg-[#0b0d13] border border-slate-800 px-3 py-1.5 rounded-md">
+              <span className="text-slate-400">Pendientes: <strong className="text-slate-200">{stats.pending}</strong></span>
+              <span className="text-slate-600">•</span>
+              <span className="text-amber-300 flex items-center gap-1">
+                <Flag className="w-3 h-3" /> A VER: <strong>{stats.needs_review}</strong>
+              </span>
+              <span className="text-slate-600">•</span>
+              <span className="text-emerald-300">Listos: <strong>{stats.approved + stats.ai_draft}</strong></span>
+            </div>
+          )}
+
+          {activeProject && (
+            <>
+              <button
+                onClick={() => setShowMods(true)}
+                title="Activar/cambiar mods de traducción (Argento / Neutro / Original) sincronizado con Config Thiefs.exe"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer"
+              >
+                Mods Tradu
+              </button>
+              <button
+                onClick={() => setShowFiles(true)}
+                title="Ver y abrir archivos abiertos y exportados en Windows"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                Archivos
+              </button>
+              <button
+                onClick={() => setShowExport(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Exportar al Juego
+              </button>
+            </>
+          )}
+
+          <button
+            onClick={() => setShowLogs(true)}
+            title="Ver archivo data/errors.log"
+            className="px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+          >
+            Logs
+          </button>
+
+          <button
+            onClick={() => setShowSettings(true)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer ${
+              boot.settings.has_api_key
+                ? 'bg-slate-800/80 text-emerald-300 border-emerald-500/30'
+                : 'bg-rose-500/20 text-rose-200 border-rose-500/40 animate-pulse'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            {boot.settings.has_api_key ? 'API Gemini OK' : 'Configurar API Key'}
+          </button>
+        </div>
+      </header>
+
+      {/* Active Workspace Body */}
+      <main className="flex-1 min-h-0">
+        {activeTab === 'editor' && activeProject && (
+          <EditorWorkspace
+            projectId={activeProject.id}
+            registers={boot.registers}
+            replacementRules={replacementRules}
+            hasApiKey={boot.settings.has_api_key}
+            onProjectMutated={refreshActiveProject}
+            onOpenSettings={() => setShowSettings(true)}
+            onQuickAddGlossary={handleQuickAddGlossary}
+            onOpenReplaceForWord={(word) => {
+              setEditingReplaceRule(null);
+              setPendingReplaceFind(word);
+              setActiveTab('replace');
+            }}
+            onEditReplacementRule={(rule) => {
+              setPendingReplaceFind('');
+              setEditingReplaceRule(rule);
+              setActiveTab('replace');
+            }}
+            onReplacementRulesChanged={setReplacementRules}
+            notify={notify}
+          />
+        )}
+        {activeTab === 'replace' && (
+          <ReplaceWorkspace
+            projectId={activeProject?.id ?? null}
+            rules={replacementRules}
+            initialEditRule={editingReplaceRule}
+            initialFindText={pendingReplaceFind}
+            onRulesChanged={setReplacementRules}
+            onProjectMutated={refreshActiveProject}
+            notify={notify}
+          />
+        )}
+        {activeTab === 'media' && activeProject && (
+          <MediaWorkspace
+            projectId={activeProject.id}
+            hasApiKey={boot.settings.has_api_key}
+            onOpenSettings={() => setShowSettings(true)}
+            notify={notify}
+          />
+        )}
+        {activeTab === 'lore' && (
+          <LoreCorpusWorkspace
+            initialTermEn={quickGlossaryTermEn}
+            onGlossaryUpdated={refreshActiveProject}
+            notify={notify}
+          />
+        )}
+        {activeTab === 'style' && (
+          <StyleMemoryWorkspace
+            hasApiKey={boot.settings.has_api_key}
+            onOpenSettings={() => setShowSettings(true)}
+            notify={notify}
+          />
+        )}
+      </main>
+
+      {/* Modals */}
+      <SettingsModal
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        initialMxpackPath={boot.settings.mxpack_path}
+        initialModel={boot.settings.gemini_model}
+        initialExportSubfolder={boot.settings.export_subfolder_name || '_TraduExport'}
+        initialExportCustomPath={boot.settings.export_custom_path || ''}
+        keyPreview={boot.settings.gemini_api_key_preview}
+        onSaved={loadBootstrap}
+        notify={notify}
+      />
+
+      <FMBrowserModal
+        open={showFMBrowser}
+        onClose={() => setShowFMBrowser(false)}
+        onImported={(proj) => {
+          loadBootstrap();
+          setActiveProject(proj);
+          setActiveTab('editor');
+        }}
+        notify={notify}
+      />
+
+      {activeProject && (
+        <>
+          <ExportModal
+            open={showExport}
+            onClose={() => setShowExport(false)}
+            project={activeProject}
+            onMutated={(proj) => setActiveProject(proj)}
+            notify={notify}
+          />
+          <FilesModal
+            open={showFiles}
+            onClose={() => setShowFiles(false)}
+            project={activeProject}
+            notify={notify}
+          />
+        </>
+      )}
+
+      <ModsModal
+        open={showMods}
+        onClose={() => setShowMods(false)}
+        initialGame={activeProject?.game || 'T2'}
+        notify={notify}
+      />
+
+      <LogsModal open={showLogs} onClose={() => setShowLogs(false)} />
+
+      {/* Toast Banner */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-lg shadow-xl border text-xs font-medium transition ${
+            toast.kind === 'error'
+              ? 'bg-rose-950 border-rose-500/50 text-rose-200'
+              : toast.kind === 'success'
+              ? 'bg-emerald-950 border-emerald-500/50 text-emerald-200'
+              : 'bg-slate-900 border-amber-500/40 text-amber-200'
+          }`}
+        >
+          {toast.msg}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

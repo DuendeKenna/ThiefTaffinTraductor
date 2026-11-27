@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@layer base {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0f1219;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #283044;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3b4764;
+  }
+}
+
+.parchment-preview {
+  background: radial-gradient(circle at 30% 20%, #f3e5ab 0%, #dfc88c 65%, #c8ad6e 100%);
+  color: #261a0d;
+  font-family: Georgia, Cambria, "Times New Roman", Times, serif;
+  box-shadow: inset 0 0 28px rgba(68, 42, 13, 0.35);
+}

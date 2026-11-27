@@ -1,0 +1,1226 @@
+"""
+FastAPI REST & Media Streaming Server for Thief Lore & Translation Studio (T1 & T2).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import subprocess
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .codec import validate_segment_gameplay
+from .corpus import ensure_corpus_indexed, search_corpus
+from .db import (
+    BUNDLE_DIR,
+    DATA_DIR,
+    EXPORTS_DIR,
+    ROOT_DIR,
+    get_conn,
+    get_faction_registers,
+    get_settings,
+    get_style_guide_markdown,
+    init_db,
+    save_style_guide_markdown,
+    update_settings,
+    utc_now_iso,
+)
+from .fm_manager import (
+    discover_available_fms,
+    discover_base_games,
+    export_project_to_fm,
+    get_project_exports_dir,
+    get_project_summary,
+    import_base_game,
+    import_or_refresh_fm,
+    prepare_playable_media,
+    propagate_template_group,
+    rollback_fm_to_english,
+    validate_project_before_export,
+)
+from .gemini_service import (
+    distill_corrections_into_style_guide,
+    test_gemini_connection,
+    translate_segments_cohesive,
+    transcribe_and_translate_media,
+)
+from .local_dict import resolve_simple_segments_locally
+from .logger import ERROR_LOG_PATH, clear_error_log, log_error, read_error_log
+from .mod_manager import (
+    export_project_as_mod,
+    list_translation_mods,
+    set_active_translation_mods,
+)
+from .replacements import (
+    apply_replacement_rules,
+    apply_rules_to_project,
+    list_replacement_rules,
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    ensure_corpus_indexed(force=False)
+    # Pre-import the user's example mission "The Prophet's Hand" only when DB has no projects yet
+    try:
+        conn = get_conn()
+        proj_count = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        conn.close()
+        if proj_count == 0:
+            fms = discover_available_fms()
+            for fm in fms:
+                if "prophet" in fm["name"].lower():
+                    import_or_refresh_fm(
+                        fm_path_str=fm["path"],
+                        archive_path_str=fm["archive_path"],
+                        game=fm["game"],
+                    )
+                    break
+    except Exception:
+        pass
+    yield
+
+
+app = FastAPI(
+    title="Thief Lore & Translation Studio (ES-AR)",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ==============================================================================
+# Request Models
+# ==============================================================================
+
+
+class SettingsUpdateReq(BaseModel):
+    mxpack_path: str | None = None
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
+    overlay_active_paths: str | None = None
+    export_subfolder_name: str | None = None
+    export_custom_path: str | None = None
+
+
+class TestGeminiReq(BaseModel):
+    api_key: str = ""
+    model: str = ""
+
+
+class ImportFMReq(BaseModel):
+    fm_path: str = ""
+    archive_path: str = ""
+    game: str = "T2"
+
+
+class UpdateSegmentReq(BaseModel):
+    target_es: str
+    status: str = "approved"
+    needs_review: bool = False
+    review_flags: list[dict[str, Any]] | None = None
+    translator_note: str | None = None
+    register_hint: str | None = None
+    record_learning: bool = True
+    propagate_template: bool = True
+
+
+class ToggleReviewReq(BaseModel):
+    needs_review: bool
+    flagged_term_en: str = ""
+    flagged_term_es: str = ""
+    reason: str = ""
+
+
+class PropagateTermReq(BaseModel):
+    find_es: str
+    replace_es: str
+    term_en_for_glossary: str = ""
+    save_to_glossary: bool = False
+
+
+class TranslateReq(BaseModel):
+    segment_ids: list[int] | None = None
+    category: str = ""
+    only_pending: bool = True
+    max_segments: int = 60
+
+
+class GlossaryUpsertReq(BaseModel):
+    id: int | None = None
+    term_en: str
+    term_es: str
+    category: str = "lore"
+    status: str = "locked"
+    alternatives: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class ReplacementUpsertReq(BaseModel):
+    id: int | None = None
+    find_text: str
+    replace_text: str
+    match_whole_word: bool = True
+    case_sensitive: bool = False
+    preserve_case: bool = True
+    is_regex: bool = False
+    scope_category: str = ""
+    enabled: bool = True
+    notes: str = ""
+
+
+class StyleGuideSaveReq(BaseModel):
+    markdown: str
+
+
+class MediaCuesSaveReq(BaseModel):
+    speaker_hint: str = ""
+    cues: list[dict[str, Any]]
+    status: str = "approved"
+
+
+class ExportReq(BaseModel):
+    overlay_active_paths: bool = True
+    build_zip_package: bool = False
+    package_format: str = "none"  # none | 7z | zip
+
+
+class ExportModReq(BaseModel):
+    variant_name: str = "Argento"
+    activate_now: bool = True
+
+
+class ActivateModsReq(BaseModel):
+    game: str = "T2"
+    base_mod: str | None = None
+    fm_mod: str | None = None
+    default_mode: str | None = None
+
+
+class OpenPathReq(BaseModel):
+    path: str
+    mode: str = "reveal"  # reveal | open
+
+
+# ==============================================================================
+# Settings & System Endpoints
+# ==============================================================================
+
+
+@app.get("/api/bootstrap")
+def api_bootstrap():
+    settings = get_settings()
+    masked = dict(settings)
+    raw_key = masked.get("gemini_api_key", "")
+    masked["has_api_key"] = bool(raw_key.strip())
+    masked["gemini_api_key_preview"] = (
+        f"{raw_key[:6]}...{raw_key[-4:]}" if len(raw_key) >= 12 else ("Configurada" if raw_key else "")
+    )
+    masked.pop("gemini_api_key", None)
+
+    conn = get_conn()
+    try:
+        projects = [
+            get_project_summary(r["id"], conn=conn)
+            for r in conn.execute("SELECT id FROM projects ORDER BY updated_at DESC").fetchall()
+        ]
+        corpus_cnt = conn.execute("SELECT COUNT(*) FROM corpus_entries").fetchone()[0]
+        glossary_cnt = conn.execute("SELECT COUNT(*) FROM glossary_terms").fetchone()[0]
+        memory_cnt = conn.execute("SELECT COUNT(*) FROM correction_memory").fetchone()[0]
+    finally:
+        conn.close()
+
+    return {
+        "settings": masked,
+        "projects": projects,
+        "registers": get_faction_registers(),
+        "counts": {
+            "corpus": corpus_cnt,
+            "glossary": glossary_cnt,
+            "memory": memory_cnt,
+        },
+    }
+
+
+@app.post("/api/settings")
+def api_update_settings(req: SettingsUpdateReq):
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    saved = update_settings(updates)
+    raw_key = saved.get("gemini_api_key", "")
+    return {
+        "ok": True,
+        "has_api_key": bool(raw_key.strip()),
+        "gemini_model": saved.get("gemini_model", "gemini-2.5-flash"),
+        "mxpack_path": saved.get("mxpack_path", ""),
+    }
+
+
+@app.post("/api/settings/test-gemini")
+def api_test_gemini(req: TestGeminiReq):
+    return test_gemini_connection(api_key_override=req.api_key, model_override=req.model)
+
+
+# ==============================================================================
+# Fan Missions & Projects Endpoints
+# ==============================================================================
+
+
+@app.get("/api/fms/discover")
+def api_discover_fms():
+    return {
+        "base_games": discover_base_games(),
+        "fms": discover_available_fms(),
+    }
+
+
+@app.post("/api/projects/import-base-game")
+def api_import_base_game(game: str = "T2"):
+    try:
+        proj = import_base_game(game=game)
+        return {"ok": True, "project": proj}
+    except Exception as exc:
+        log_error("api_import_base_game", exc, {"game": game})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/import")
+def api_import_fm(req: ImportFMReq):
+    try:
+        proj = import_or_refresh_fm(
+            fm_path_str=req.fm_path,
+            archive_path_str=req.archive_path,
+            game=req.game,
+        )
+        return {"ok": True, "project": proj}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}")
+def api_get_project(project_id: int):
+    try:
+        return get_project_summary(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# Segments & "A VER" Agile Editing Endpoints
+# ==============================================================================
+
+
+@app.get("/api/projects/{project_id}/segments")
+def api_list_segments(
+    project_id: int,
+    category: str = "",
+    status: str = "",
+    only_needs_review: bool = False,
+    hide_inactive_titles: bool = True,
+    hide_base_matches: bool = False,
+    search: str = "",
+    file_rel_path: str = "",
+):
+    conn = get_conn()
+    try:
+        sql = "SELECT * FROM segments WHERE project_id = ?"
+        params: list[Any] = [project_id]
+
+        if hide_inactive_titles:
+            sql += " AND is_active_mission = 1"
+        if hide_base_matches:
+            sql += " AND status != 'base_match'"
+        if category:
+            sql += " AND category = ?"
+            params.append(category)
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        if only_needs_review:
+            sql += " AND needs_review = 1"
+        if file_rel_path:
+            sql += " AND file_rel_path = ?"
+            params.append(file_rel_path)
+        if search.strip():
+            like = f"%{search.strip()}%"
+            sql += " AND (source_en LIKE ? OR target_es LIKE ? OR entry_key LIKE ? OR file_rel_path LIKE ? OR review_flags_json LIKE ?)"
+            params.extend([like, like, like, like, like])
+
+        sql += """
+            ORDER BY
+                CASE category
+                    WHEN 'titles' THEN 1
+                    WHEN 'goals' THEN 2
+                    WHEN 'books' THEN 3
+                    WHEN 'objects' THEN 4
+                    WHEN 'subtitles' THEN 5
+                    ELSE 6
+                END,
+                file_rel_path,
+                entry_index
+        """
+        rows = conn.execute(sql, params).fetchall()
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["review_flags"] = json.loads(d.pop("review_flags_json") or "[]")
+            d["template_numbers"] = json.loads(d.pop("template_numbers_json") or "[]")
+            d["issues"] = (
+                validate_segment_gameplay(
+                    source_en=d["source_en"],
+                    target_es=d["target_es"],
+                    category=d["category"],
+                    key=d["entry_key"],
+                )
+                if d["target_es"].strip()
+                else []
+            )
+            items.append(d)
+        return {"segments": items}
+    finally:
+        conn.close()
+
+
+@app.put("/api/segments/{segment_id}")
+def api_update_segment(segment_id: int, req: UpdateSegmentReq):
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Segmento no encontrado.")
+
+        now = utc_now_iso()
+        flags = (
+            req.review_flags
+            if req.review_flags is not None
+            else json.loads(row["review_flags_json"] or "[]")
+        )
+        # If saving as approved without needs_review, mark flags as resolved
+        if not req.needs_review and req.status == "approved":
+            for f in flags:
+                f["resolved"] = True
+
+        flags_json = json.dumps(flags, ensure_ascii=False)
+        nr_int = 1 if req.needs_review else 0
+        final_status = "needs_review" if nr_int else req.status
+        tuned_target_es = apply_replacement_rules(req.target_es, conn=conn, category=row["category"])
+
+        conn.execute(
+            """
+            UPDATE segments
+            SET target_es = ?,
+                status = ?,
+                needs_review = ?,
+                review_flags_json = ?,
+                translator_note = COALESCE(?, translator_note),
+                register_hint = COALESCE(?, register_hint),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                tuned_target_es,
+                final_status,
+                nr_int,
+                flags_json,
+                req.translator_note,
+                req.register_hint,
+                now,
+                segment_id,
+            ),
+        )
+
+        # Record human edit into `correction_memory` when the user refines an AI/base draft!
+        learned = False
+        prev_ai = (row["ai_draft_es"] or row["target_es"] or "").strip()
+        new_es = tuned_target_es.strip()
+        if req.record_learning and new_es and prev_ai and new_es != prev_ai:
+            conn.execute(
+                """
+                INSERT INTO correction_memory
+                    (project_id, category, register, source_en, ai_draft_es, human_final_es, resolved_terms_json, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["project_id"],
+                    row["category"],
+                    req.register_hint or row["register_hint"],
+                    row["source_en"],
+                    prev_ai,
+                    new_es,
+                    flags_json,
+                    req.translator_note or "",
+                    now,
+                ),
+            )
+            learned = True
+
+        propagated = 0
+        if req.propagate_template and row["template_group"]:
+            propagated = propagate_template_group(
+                conn=conn,
+                project_id=row["project_id"],
+                donor_segment_id=segment_id,
+                template_group=row["template_group"],
+                donor_target_es=tuned_target_es,
+                donor_status=final_status,
+                donor_needs_review=nr_int,
+                donor_flags_json=flags_json,
+            )
+
+        conn.commit()
+        updated = dict(conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone())
+        updated["review_flags"] = json.loads(updated.pop("review_flags_json") or "[]")
+        updated["template_numbers"] = json.loads(updated.pop("template_numbers_json") or "[]")
+        updated["issues"] = validate_segment_gameplay(
+            updated["source_en"], updated["target_es"], updated["category"], updated["entry_key"]
+        )
+        return {
+            "ok": True,
+            "segment": updated,
+            "learned_correction": learned,
+            "propagated_siblings": propagated,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/segments/{segment_id}/toggle-review")
+def api_toggle_review(segment_id: int, req: ToggleReviewReq):
+    """Quickly mark or unmark a segment (or specific term inside it) as 'A VER'."""
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Segmento no encontrado.")
+        flags = json.loads(row["review_flags_json"] or "[]")
+        if req.needs_review and (req.flagged_term_en or req.flagged_term_es or req.reason):
+            flags.append(
+                {
+                    "term_en": req.flagged_term_en or "Revisión manual",
+                    "term_es": req.flagged_term_es or "",
+                    "alternatives": [],
+                    "reason": req.reason or "Marcado 'A VER' por el editor",
+                    "resolved": False,
+                }
+            )
+        nr_int = 1 if req.needs_review else 0
+        new_status = "needs_review" if nr_int else ("approved" if row["target_es"].strip() else "pending")
+        conn.execute(
+            """
+            UPDATE segments
+            SET needs_review = ?, status = ?, review_flags_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (nr_int, new_status, json.dumps(flags, ensure_ascii=False), utc_now_iso(), segment_id),
+        )
+        conn.commit()
+        return {"ok": True, "needs_review": req.needs_review, "status": new_status, "review_flags": flags}
+    finally:
+        conn.close()
+
+
+@app.post("/api/projects/{project_id}/propagate-term")
+def api_propagate_term(project_id: int, req: PropagateTermReq):
+    """Replace a term consistently across all translated segments of the mission & optionally add to Glossary."""
+    if not req.find_es.strip():
+        raise HTTPException(status_code=400, detail="Indicá el texto a buscar.")
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT id, target_es FROM segments WHERE project_id = ? AND target_es != ''",
+            (project_id,),
+        ).fetchall()
+        pattern = re.compile(re.escape(req.find_es), re.IGNORECASE)
+        now = utc_now_iso()
+        replaced_count = 0
+        for r in rows:
+            if pattern.search(r["target_es"]):
+                new_txt = pattern.sub(req.replace_es, r["target_es"])
+                if new_txt != r["target_es"]:
+                    conn.execute(
+                        "UPDATE segments SET target_es = ?, updated_at = ? WHERE id = ?",
+                        (new_txt, now, r["id"]),
+                    )
+                    replaced_count += 1
+
+        if req.save_to_glossary and req.term_en_for_glossary.strip():
+            conn.execute(
+                """
+                INSERT INTO glossary_terms(term_en, term_es, category, status, alternatives_json, notes, updated_at)
+                VALUES (?, ?, 'lore', 'locked', ?, 'Fijado desde propagación global', ?)
+                ON CONFLICT(term_en) DO UPDATE SET
+                    term_es=excluded.term_es, status='locked', updated_at=excluded.updated_at
+                """,
+                (
+                    req.term_en_for_glossary.strip(),
+                    req.replace_es.strip(),
+                    json.dumps([req.replace_es.strip()], ensure_ascii=False),
+                    now,
+                ),
+            )
+        conn.commit()
+        return {"ok": True, "updated_segments": replaced_count}
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# Gemini Translation & Audio/Video Subtitling Endpoints
+# ==============================================================================
+
+
+@app.post("/api/projects/{project_id}/resolve-local")
+def api_resolve_local(project_id: int, category: str = ""):
+    try:
+        res = resolve_simple_segments_locally(project_id=project_id, category=category, only_pending=True)
+        return {"ok": True, **res, "project": get_project_summary(project_id)}
+    except Exception as exc:
+        log_error("api_resolve_local", exc, {"project_id": project_id, "category": category})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/translate")
+def api_translate_project(project_id: int, req: TranslateReq):
+    try:
+        # Automatic zero-AI pre-pass for simple items/plaques when translating pending batches!
+        local_resolved = 0
+        if req.only_pending and not req.segment_ids:
+            loc = resolve_simple_segments_locally(
+                project_id=project_id, category=req.category, only_pending=True
+            )
+            local_resolved = loc["resolved_count"]
+
+        res = translate_segments_cohesive(
+            project_id=project_id,
+            segment_ids=req.segment_ids,
+            category=req.category,
+            only_pending=req.only_pending,
+            max_segments=req.max_segments,
+        )
+        return {
+            "ok": True,
+            "local_resolved": local_resolved,
+            **res,
+            "project": get_project_summary(project_id),
+        }
+    except Exception as exc:
+        log_error("api_translate_project", exc, {"project_id": project_id, "req": req.model_dump()})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/logs")
+def api_get_logs():
+    return {"log_path": str(ERROR_LOG_PATH), "content": read_error_log()}
+
+
+@app.delete("/api/logs")
+def api_clear_logs():
+    clear_error_log()
+    return {"ok": True}
+
+
+@app.get("/api/projects/{project_id}/media")
+def api_list_media(project_id: int, include_barks: bool = False):
+    conn = get_conn()
+    try:
+        sql = "SELECT * FROM media_assets WHERE project_id = ?"
+        if not include_barks:
+            sql += " AND asset_kind != 'bark_bank'"
+        sql += " ORDER BY CASE asset_kind WHEN 'movie' THEN 1 WHEN 'player_voice' THEN 2 WHEN 'custom_convo' THEN 3 ELSE 4 END, rel_path"
+        rows = conn.execute(sql, (project_id,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["cues"] = json.loads(d.pop("cues_json") or "[]")
+            out.append(d)
+        bark_total = conn.execute(
+            "SELECT COUNT(*) FROM media_assets WHERE project_id = ? AND asset_kind = 'bark_bank'",
+            (project_id,),
+        ).fetchone()[0]
+        return {"media": out, "bark_bank_count": bark_total}
+    finally:
+        conn.close()
+
+
+@app.get("/api/projects/{project_id}/media/{media_id}/stream")
+def api_stream_media(project_id: int, media_id: int):
+    try:
+        fpath, mime = prepare_playable_media(project_id, media_id)
+        return FileResponse(path=str(fpath), media_type=mime, filename=fpath.name)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/media/{media_id}/transcribe")
+def api_transcribe_media(project_id: int, media_id: int):
+    try:
+        asset = transcribe_and_translate_media(project_id, media_id)
+        return {"ok": True, "media": asset}
+    except Exception as exc:
+        log_error("api_transcribe_media", exc, {"project_id": project_id, "media_id": media_id})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/projects/{project_id}/media/{media_id}")
+def api_save_media_cues(project_id: int, media_id: int, req: MediaCuesSaveReq):
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            UPDATE media_assets
+            SET speaker_hint = CASE WHEN ? != '' THEN ? ELSE speaker_hint END,
+                cues_json = ?,
+                transcribed = 1,
+                status = ?,
+                updated_at = ?
+            WHERE id = ? AND project_id = ?
+            """,
+            (
+                req.speaker_hint,
+                req.speaker_hint,
+                json.dumps(req.cues, ensure_ascii=False),
+                req.status,
+                utc_now_iso(),
+                media_id,
+                project_id,
+            ),
+        )
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# Lore Glossary, Parallel Corpus & Style Learning Endpoints
+# ==============================================================================
+
+
+@app.get("/api/glossary")
+def api_list_glossary(search: str = ""):
+    conn = get_conn()
+    try:
+        if search.strip():
+            like = f"%{search.strip()}%"
+            rows = conn.execute(
+                "SELECT * FROM glossary_terms WHERE term_en LIKE ? OR term_es LIKE ? OR notes LIKE ? ORDER BY term_en",
+                (like, like, like),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM glossary_terms ORDER BY category, term_en").fetchall()
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["alternatives"] = json.loads(d.pop("alternatives_json") or "[]")
+            items.append(d)
+        return {"terms": items}
+    finally:
+        conn.close()
+
+
+@app.post("/api/glossary")
+def api_upsert_glossary(req: GlossaryUpsertReq):
+    conn = get_conn()
+    try:
+        now = utc_now_iso()
+        ten = req.term_en.strip()
+        tes = req.term_es.strip()
+        alts_json = json.dumps(req.alternatives or [tes], ensure_ascii=False)
+
+        # Look up previous Spanish translation so we can propagate the change across mission texts!
+        prev_row = (
+            conn.execute("SELECT id, term_es FROM glossary_terms WHERE id = ?", (req.id,)).fetchone()
+            if req.id
+            else conn.execute(
+                "SELECT id, term_es FROM glossary_terms WHERE term_en = ? COLLATE NOCASE", (ten,)
+            ).fetchone()
+        )
+        old_tes = (prev_row["term_es"] or "").strip() if prev_row else ""
+
+        if req.id:
+            conn.execute(
+                """
+                UPDATE glossary_terms
+                SET term_en=?, term_es=?, category=?, status=?, alternatives_json=?, notes=?, updated_at=?
+                WHERE id=?
+                """,
+                (ten, tes, req.category, req.status, alts_json, req.notes, now, req.id),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO glossary_terms(term_en, term_es, category, status, alternatives_json, notes, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(term_en) DO UPDATE SET
+                    term_es=excluded.term_es,
+                    category=excluded.category,
+                    status=excluded.status,
+                    alternatives_json=excluded.alternatives_json,
+                    notes=excluded.notes,
+                    updated_at=excluded.updated_at
+                """,
+                (ten, tes, req.category, req.status, alts_json, req.notes, now),
+            )
+
+        # Propagate old_tes -> tes across all existing translated segments & subtitles immediately!
+        updated_segments = 0
+        if old_tes and tes and old_tes.lower() != tes.lower():
+            lore_rule = [
+                {
+                    "find_text": old_tes,
+                    "replace_text": tes,
+                    "match_whole_word": 1,
+                    "case_sensitive": 0,
+                    "preserve_case": 1,
+                    "enabled": 1,
+                }
+            ]
+            seg_rows = conn.execute(
+                "SELECT id, target_es, review_flags_json FROM segments WHERE target_es != ''"
+            ).fetchall()
+            for sr in seg_rows:
+                new_es = apply_replacement_rules(sr["target_es"], rules=lore_rule)
+                flags = json.loads(sr["review_flags_json"] or "[]")
+                flags_changed = False
+                for fl in flags:
+                    if (fl.get("term_en") or "").strip().lower() == ten.lower():
+                        fl["term_es"] = tes
+                        flags_changed = True
+                if new_es != sr["target_es"] or flags_changed:
+                    conn.execute(
+                        "UPDATE segments SET target_es = ?, review_flags_json = ?, updated_at = ? WHERE id = ?",
+                        (new_es, json.dumps(flags, ensure_ascii=False), now, sr["id"]),
+                    )
+                    updated_segments += 1
+
+            media_rows = conn.execute(
+                "SELECT id, cues_json FROM media_assets WHERE transcribed = 1"
+            ).fetchall()
+            for mr in media_rows:
+                cues = json.loads(mr["cues_json"] or "[]")
+                m_changed = False
+                for cue in cues:
+                    old_c = cue.get("text_es", "")
+                    if old_c:
+                        new_c = apply_replacement_rules(old_c, rules=lore_rule)
+                        if new_c != old_c:
+                            cue["text_es"] = new_c
+                            m_changed = True
+                if m_changed:
+                    conn.execute(
+                        "UPDATE media_assets SET cues_json = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(cues, ensure_ascii=False), now, mr["id"]),
+                    )
+
+        conn.commit()
+        return {"ok": True, "updated_segments": updated_segments}
+    except Exception as exc:
+        log_error("api_upsert_glossary", exc, req.model_dump())
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.delete("/api/glossary/{term_id}")
+def api_delete_glossary(term_id: int):
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM glossary_terms WHERE id = ?", (term_id,))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# Post-Translation Replacement Dictionary Endpoints
+# ==============================================================================
+
+
+@app.get("/api/replacements")
+def api_list_replacements():
+    return {"rules": list_replacement_rules(only_enabled=False)}
+
+
+@app.post("/api/replacements")
+def api_upsert_replacement(req: ReplacementUpsertReq):
+    if not req.find_text.strip():
+        raise HTTPException(status_code=400, detail="Indicá la palabra o frase a buscar.")
+    conn = get_conn()
+    try:
+        now = utc_now_iso()
+        if req.id:
+            conn.execute(
+                """
+                UPDATE replacement_rules
+                SET find_text=?, replace_text=?, match_whole_word=?, case_sensitive=?,
+                    preserve_case=?, is_regex=?, scope_category=?, enabled=?, notes=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    req.find_text.strip(),
+                    req.replace_text,
+                    1 if req.match_whole_word else 0,
+                    1 if req.case_sensitive else 0,
+                    1 if req.preserve_case else 0,
+                    1 if req.is_regex else 0,
+                    req.scope_category.strip(),
+                    1 if req.enabled else 0,
+                    req.notes,
+                    now,
+                    req.id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO replacement_rules
+                    (find_text, replace_text, match_whole_word, case_sensitive, preserve_case, is_regex, scope_category, enabled, notes, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(find_text) DO UPDATE SET
+                    replace_text=excluded.replace_text,
+                    match_whole_word=excluded.match_whole_word,
+                    case_sensitive=excluded.case_sensitive,
+                    preserve_case=excluded.preserve_case,
+                    is_regex=excluded.is_regex,
+                    scope_category=excluded.scope_category,
+                    enabled=excluded.enabled,
+                    notes=excluded.notes,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    req.find_text.strip(),
+                    req.replace_text,
+                    1 if req.match_whole_word else 0,
+                    1 if req.case_sensitive else 0,
+                    1 if req.preserve_case else 0,
+                    1 if req.is_regex else 0,
+                    req.scope_category.strip(),
+                    1 if req.enabled else 0,
+                    req.notes,
+                    now,
+                ),
+            )
+        conn.commit()
+        return {"ok": True, "rules": list_replacement_rules(conn=conn, only_enabled=False)}
+    except Exception as exc:
+        log_error("api_upsert_replacement", exc, req.model_dump())
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@app.delete("/api/replacements/{rule_id}")
+def api_delete_replacement(rule_id: int):
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM replacement_rules WHERE id = ?", (rule_id,))
+        conn.commit()
+        return {"ok": True, "rules": list_replacement_rules(conn=conn, only_enabled=False)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/projects/{project_id}/apply-replacements")
+def api_apply_replacements_to_project(project_id: int):
+    try:
+        res = apply_rules_to_project(project_id)
+        return {"ok": True, **res, "project": get_project_summary(project_id)}
+    except Exception as exc:
+        log_error("api_apply_replacements", exc, {"project_id": project_id})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/corpus/search")
+def api_search_corpus(
+    q: str = Query(default=""),
+    game: str = Query(default=""),
+    category: str = Query(default=""),
+    limit: int = Query(default=35, le=100),
+):
+    return {"results": search_corpus(q, game=game, category=category, limit=limit)}
+
+
+@app.get("/api/style-memory")
+def api_get_style_memory():
+    conn = get_conn()
+    try:
+        corrs = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM correction_memory ORDER BY id DESC LIMIT 50"
+            ).fetchall()
+        ]
+        return {
+            "style_guide_markdown": get_style_guide_markdown(),
+            "corrections": corrs,
+        }
+    finally:
+        conn.close()
+
+
+@app.put("/api/style-memory/guide")
+def api_save_style_guide(req: StyleGuideSaveReq):
+    saved = save_style_guide_markdown(req.markdown)
+    return {"ok": True, "style_guide_markdown": saved}
+
+
+@app.post("/api/style-memory/distill")
+def api_distill_style():
+    try:
+        return distill_corrections_into_style_guide()
+    except Exception as exc:
+        log_error("api_distill_style", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# Validation, Export & Rollback Endpoints
+# ==============================================================================
+
+
+@app.get("/api/projects/{project_id}/validate")
+def api_validate_export(project_id: int):
+    return validate_project_before_export(project_id)
+
+
+@app.post("/api/projects/{project_id}/export")
+def api_export_project(project_id: int, req: ExportReq):
+    try:
+        res = export_project_to_fm(
+            project_id=project_id,
+            overlay_active_paths=req.overlay_active_paths,
+            build_zip_package=req.build_zip_package,
+            package_format=req.package_format,
+        )
+        return {**res, "project": get_project_summary(project_id)}
+    except Exception as exc:
+        log_error("api_export_project", exc, {"project_id": project_id})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/export-mod")
+def api_export_project_as_mod(project_id: int, req: ExportModReq):
+    try:
+        return export_project_as_mod(
+            project_id=project_id,
+            variant_name=req.variant_name,
+            activate_now=req.activate_now,
+        )
+    except Exception as exc:
+        log_error("api_export_project_as_mod", exc, {"project_id": project_id, **req.model_dump()})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/mods")
+def api_list_mods(game: str = "T2"):
+    try:
+        return list_translation_mods(game=game)
+    except Exception as exc:
+        log_error("api_list_mods", exc, {"game": game})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/mods/activate")
+def api_activate_mods(req: ActivateModsReq):
+    try:
+        return set_active_translation_mods(
+            game=req.game,
+            base_mod=req.base_mod,
+            fm_mod=req.fm_mod,
+            default_mode=req.default_mode,
+        )
+    except Exception as exc:
+        log_error("api_activate_mods", exc, req.model_dump())
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/rollback")
+def api_rollback_project(project_id: int):
+    try:
+        res = rollback_fm_to_english(project_id)
+        return {**res, "project": get_project_summary(project_id)}
+    except Exception as exc:
+        log_error("api_rollback_project", exc, {"project_id": project_id})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/files")
+def api_list_project_files(project_id: int):
+    """List opened FM source files, exported ES files inside the FM, backup dir, and exported ZIPs if they exist on disk."""
+    conn = get_conn()
+    try:
+        proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+        fm_dir = pathlib.Path(proj["fm_path"])
+        is_base_game = (proj["project_kind"] or "fm") == "base_game"
+        bak_name = "_backup_original_es" if is_base_game else "_backup_original_en"
+        bak_dir = fm_dir / bak_name
+        exports_dir = get_project_exports_dir(proj)
+
+        # 1. Key folders
+        folders = [
+            {
+                "label": "Carpeta del Juego Original" if is_base_game else "Carpeta de la Misión (FM)",
+                "path": str(fm_dir),
+                "exists": fm_dir.exists(),
+            },
+            {
+                "label": f"Respaldo Original ({bak_name})",
+                "path": str(bak_dir),
+                "exists": bak_dir.exists(),
+            },
+            {
+                "label": f"Carpeta de Paquetes Exportados ({exports_dir.name})",
+                "path": str(exports_dir),
+                "exists": exports_dir.exists(),
+            },
+        ]
+
+        # 2. Exported .7z / .zip packages in configured exports dir (and any legacy ones in data/exports)
+        exported_zips: list[dict[str, Any]] = []
+        seen_zips: set[str] = set()
+        for z_root in (exports_dir, EXPORTS_DIR):
+            if z_root.exists():
+                arch_files = list(z_root.glob("*.7z")) + list(z_root.glob("*.zip"))
+                for zf in sorted(arch_files, key=lambda x: x.stat().st_mtime, reverse=True):
+                    zk = str(zf.resolve()).lower()
+                    if zk in seen_zips:
+                        continue
+                    seen_zips.add(zk)
+                    exported_zips.append(
+                        {
+                            "name": zf.name,
+                            "path": str(zf),
+                            "size_bytes": zf.stat().st_size,
+                            "exists": True,
+                        }
+                    )
+
+        # 3. Exported Spanish files inside the FM directory (books/spanish, strings/spanish, intrface/miss*/spanish, subtitles/spanish)
+        exported_fm_files: list[dict[str, Any]] = []
+        if fm_dir.exists():
+            sp_candidates: list[pathlib.Path] = []
+            for sub in ("books/spanish", "strings/spanish", "subtitles/spanish"):
+                sp = fm_dir / sub
+                if sp.exists():
+                    sp_candidates.extend(sorted(p for p in sp.rglob("*") if p.is_file()))
+            if (fm_dir / "intrface").exists():
+                for sp_i in (fm_dir / "intrface").glob("miss*/spanish"):
+                    if sp_i.is_dir():
+                        sp_candidates.extend(sorted(p for p in sp_i.rglob("*") if p.is_file()))
+            for p in sp_candidates:
+                exported_fm_files.append(
+                    {
+                        "rel_path": p.relative_to(fm_dir).as_posix(),
+                        "path": str(p),
+                        "size_bytes": p.stat().st_size,
+                        "exists": True,
+                    }
+                )
+
+        # 4. Opened source files tracked by this project
+        seg_files = conn.execute(
+            "SELECT DISTINCT file_rel_path, category FROM segments WHERE project_id = ? ORDER BY category, file_rel_path",
+            (project_id,),
+        ).fetchall()
+        opened_files: list[dict[str, Any]] = []
+        for sf in seg_files:
+            full = fm_dir / sf["file_rel_path"]
+            opened_files.append(
+                {
+                    "category": sf["category"],
+                    "rel_path": sf["file_rel_path"],
+                    "path": str(full),
+                    "exists": full.exists(),
+                    "size_bytes": full.stat().st_size if full.exists() else 0,
+                }
+            )
+
+        return {
+            "folders": folders,
+            "exported_zips": exported_zips,
+            "exported_fm_files": exported_fm_files,
+            "opened_files": opened_files,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/files/open")
+def api_open_local_file(req: OpenPathReq):
+    """Safely open or reveal a local project/exported file or folder in Windows Explorer."""
+    target = pathlib.Path(req.path).resolve()
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"La ruta no existe en disco: {target}")
+
+    # Allow only paths inside MXPack-Thief, data/, or registered project directories
+    settings = get_settings()
+    allowed_roots = [
+        pathlib.Path(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief")).resolve(),
+        DATA_DIR.resolve(),
+    ]
+    custom_exp = (settings.get("export_custom_path") or "").strip()
+    if custom_exp:
+        allowed_roots.append(pathlib.Path(custom_exp).resolve())
+    conn = get_conn()
+    try:
+        for r in conn.execute("SELECT fm_path, archive_path FROM projects").fetchall():
+            if r["fm_path"]:
+                allowed_roots.append(pathlib.Path(r["fm_path"]).resolve())
+                allowed_roots.append(get_project_exports_dir(r).resolve())
+    finally:
+        conn.close()
+
+    if not any(target == root or root in target.parents for root in allowed_roots):
+        raise HTTPException(status_code=403, detail="Ruta fuera de las carpetas permitidas del proyecto.")
+
+    try:
+        import platform
+
+        sys_name = platform.system()
+        if sys_name == "Windows":
+            if target.is_dir():
+                subprocess.Popen(["explorer", str(target)])
+            elif req.mode == "open":
+                os.startfile(str(target))
+            else:
+                subprocess.Popen(["explorer", f"/select,{target}"])
+        elif sys_name == "Darwin":
+            if req.mode == "reveal" and target.is_file():
+                subprocess.Popen(["open", "-R", str(target)])
+            else:
+                subprocess.Popen(["open", str(target)])
+        else:
+            # Linux / BSD
+            open_target = target.parent if (req.mode == "reveal" and target.is_file()) else target
+            subprocess.Popen(["xdg-open", str(open_target)])
+        return {"ok": True, "path": str(target)}
+    except Exception as exc:
+        log_error("api_open_local_file", exc, {"path": str(target), "mode": req.mode})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# Serve built frontend static files when present (`frontend/dist`, supporting both source and PyInstaller bundle)
+_FRONTEND_DIST = BUNDLE_DIR / "frontend" / "dist"
+if not _FRONTEND_DIST.exists():
+    _FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
+if _FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="frontend")

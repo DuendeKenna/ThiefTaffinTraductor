@@ -1,0 +1,29 @@
+# User data, API keys & local SQLite databases (NEVER commit personal data/API keys!)
+data/*.sqlite3
+data/*.sqlite3-shm
+data/*.sqlite3-wal
+data/errors.log
+data/media_cache/
+data/unpacked_fms/
+data/exports/
+.env
+.env.*
+
+# Python
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# OS
+.DS_Store
+Thumbs.db
