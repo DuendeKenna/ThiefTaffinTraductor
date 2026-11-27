@@ -28,6 +28,7 @@ def main() -> None:
     # 2. Run PyInstaller
     sep = ";" if platform.system() == "Windows" else ":"
     add_data_arg = f"{FRONTEND_DIST}{sep}frontend/dist"
+    icon_path = ROOT / "assets" / "ttt.ico"
 
     cmd = [
         sys.executable,
@@ -38,6 +39,11 @@ def main() -> None:
         "--onefile",
         "--name",
         "TTT",
+    ]
+    if platform.system() == "Windows" and icon_path.exists():
+        cmd.extend(["--icon", str(icon_path)])
+
+    cmd.extend([
         "--paths",
         str(ROOT / "backend"),
         "--add-data",
@@ -63,7 +69,7 @@ def main() -> None:
         "--hidden-import",
         "uvicorn.lifespan.on",
         str(ROOT / "desktop_entry.py"),
-    ]
+    ])
 
     print("[Build] Ejecutando PyInstaller...")
     subprocess.run(cmd, cwd=str(ROOT), check=True)
