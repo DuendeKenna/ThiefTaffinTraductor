@@ -114,6 +114,10 @@ Al crear y subir un tag de versión (`git tag v1.0.0 && git push --tags`), GitHu
 
 ¡Toda ayuda de la comunidad de Thief es bienvenida! Leé [CONTRIBUTING.md](CONTRIBUTING.md) para ver cómo sumar perfiles de idioma/dialecto, mejorar el glosario del lore, ampliar el diccionario local o enviar Pull Requests.
 
+## Créditos
+
+- **Ícono de la aplicación (`assets/ttt.ico`)**: obra de [TheDoctor45](https://www.deviantart.com/thedoctor45) en DeviantArt.
+
 ## Licencia
 
 Distribuido bajo licencia **MIT**. Consultá [LICENSE](LICENSE) para más detalles.
