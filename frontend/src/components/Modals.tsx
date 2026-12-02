@@ -15,7 +15,6 @@ import type {
   BaseGameEntry,
   DiscoveredFM,
   ProjectSummary,
-  TranslationModsState,
   ValidationIssue,
 } from '../types';
 
@@ -28,11 +27,7 @@ export const SettingsModal: React.FC<{
   initialAngelloaderDir: string;
   initialThief1Dir: string;
   initialThief2Dir: string;
-  initialT1FmsDir: string;
-  initialT2FmsDir: string;
   initialModel: string;
-  initialExportSubfolder: string;
-  initialExportCustomPath: string;
   keyPreview: string;
   onSaved: () => void;
   notify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
@@ -43,11 +38,7 @@ export const SettingsModal: React.FC<{
   initialAngelloaderDir,
   initialThief1Dir,
   initialThief2Dir,
-  initialT1FmsDir,
-  initialT2FmsDir,
   initialModel,
-  initialExportSubfolder,
-  initialExportCustomPath,
   keyPreview,
   onSaved,
   notify,
@@ -58,10 +49,6 @@ export const SettingsModal: React.FC<{
   const [angelloaderDir, setAngelloaderDir] = useState(initialAngelloaderDir || '');
   const [thief1Dir, setThief1Dir] = useState(initialThief1Dir || '');
   const [thief2Dir, setThief2Dir] = useState(initialThief2Dir || '');
-  const [t1FmsDir, setT1FmsDir] = useState(initialT1FmsDir || '');
-  const [t2FmsDir, setT2FmsDir] = useState(initialT2FmsDir || '');
-  const [exportSubfolder, setExportSubfolder] = useState(initialExportSubfolder || '_TraduExport');
-  const [exportCustomPath, setExportCustomPath] = useState(initialExportCustomPath || '');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [cacheStats, setCacheStats] = useState<{ file_count: number; total_bytes: number; cache_dir: string } | null>(
@@ -74,10 +61,6 @@ export const SettingsModal: React.FC<{
     setAngelloaderDir(initialAngelloaderDir || '');
     setThief1Dir(initialThief1Dir || '');
     setThief2Dir(initialThief2Dir || '');
-    setT1FmsDir(initialT1FmsDir || '');
-    setT2FmsDir(initialT2FmsDir || '');
-    setExportSubfolder(initialExportSubfolder || '_TraduExport');
-    setExportCustomPath(initialExportCustomPath || '');
     if (open) {
       api.getMediaCacheStats().then(setCacheStats).catch(() => {});
     }
@@ -87,10 +70,6 @@ export const SettingsModal: React.FC<{
     initialAngelloaderDir,
     initialThief1Dir,
     initialThief2Dir,
-    initialT1FmsDir,
-    initialT2FmsDir,
-    initialExportSubfolder,
-    initialExportCustomPath,
     open,
   ]);
 
@@ -120,10 +99,6 @@ export const SettingsModal: React.FC<{
       angelloader_dir: angelloaderDir.trim(),
       thief1_dir: thief1Dir.trim(),
       thief2_dir: thief2Dir.trim(),
-      t1_fms_dir: t1FmsDir.trim(),
-      t2_fms_dir: t2FmsDir.trim(),
-      export_subfolder_name: exportSubfolder.trim() || '_TraduExport',
-      export_custom_path: exportCustomPath.trim(),
     };
     if (apiKey.trim()) payload.gemini_api_key = apiKey.trim();
     await api.saveSettings(payload);
@@ -191,25 +166,7 @@ export const SettingsModal: React.FC<{
                 <input
                   value={thief2Dir}
                   onChange={(e) => setThief2Dir(e.target.value)}
-                  placeholder="Ej: C:\Games\Thief 2 (vacío = usar pack)"
-                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">Carpetas de Fan Missions — T1</label>
-                <input
-                  value={t1FmsDir}
-                  onChange={(e) => setT1FmsDir(e.target.value)}
-                  placeholder="Ej: D:\FMs\Thief1 (varias separadas con ;)"
-                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">Carpetas de Fan Missions — T2</label>
-                <input
-                  value={t2FmsDir}
-                  onChange={(e) => setT2FmsDir(e.target.value)}
-                  placeholder="Ej: D:\FMs\Thief2 (varias separadas con ;)"
+                  placeholder="Ej: C:\Games\Thief 2 (vacío = AngelLoader)"
                   className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
                 />
               </div>
@@ -238,31 +195,8 @@ export const SettingsModal: React.FC<{
             </div>
             <p className="text-[10px] text-slate-500">
               Detecta automáticamente las Fan Missions <strong>instaladas (descomprimidas)</strong> desde{' '}
-              <code>AngelLoader\Data\Config.ini</code> y <code>FMData.ini</code>, además de las carpetas personalizadas.
+              <code>AngelLoader\Data\Config.ini</code> y <code>FMData.ini</code>.
             </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1 border-t border-slate-800">
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">Nombre subcarpeta de salida</label>
-              <input
-                value={exportSubfolder}
-                onChange={(e) => setExportSubfolder(e.target.value)}
-                placeholder="_TraduExport"
-                className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-amber-200 font-mono"
-              />
-              <p className="text-[10px] text-slate-500 mt-1">Se crea junto a la misión original.</p>
-            </div>
-            <div>
-              <label className="block text-slate-300 font-medium mb-1">Ruta fija de salida (opcional)</label>
-              <input
-                value={exportCustomPath}
-                onChange={(e) => setExportCustomPath(e.target.value)}
-                placeholder="Vacío = junto a cada misión"
-                className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-200 font-mono"
-              />
-              <p className="text-[10px] text-slate-500 mt-1">Si la completás, pisa la subcarpeta por defecto.</p>
-            </div>
           </div>
 
           <div className="flex items-center justify-between gap-2 bg-[#0b0d13] border border-slate-800 rounded px-3 py-2">
@@ -1133,188 +1067,4 @@ export const FilesModal: React.FC<{
   );
 };
 
-/* ==================== 6. Translation Mods Manager Modal (Cross-synced with Config Thiefs.exe) ==================== */
-
-export const ModsModal: React.FC<{
-  open: boolean;
-  onClose: () => void;
-  initialGame: 'T1' | 'T2';
-  notify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
-}> = ({ open, onClose, initialGame, notify }) => {
-  const [game, setGame] = useState<'T1' | 'T2'>(initialGame);
-  const [state, setState] = useState<TranslationModsState | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const loadMods = (g: 'T1' | 'T2') => {
-    api
-      .listMods(g)
-      .then(setState)
-      .catch((e) => notify(e.message, 'error'));
-  };
-
-  useEffect(() => {
-    if (open) {
-      setGame(initialGame);
-      loadMods(initialGame);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialGame]);
-
-  if (!open) return null;
-
-  const updateMods = async (patch: { base_mod?: string; fm_mod?: string }) => {
-    setBusy(true);
-    try {
-      const next = await api.activateMods({ game, ...patch });
-      setState(next);
-      notify(`Mods de traducción actualizados para ${game} en cam_mod.ini.`, 'success');
-    } catch (err: any) {
-      notify(err.message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="bg-[#131824] border border-slate-700 rounded-xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl">
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-amber-300">
-              Mods de Traducción (Sin tocar archivos originales)
-            </h3>
-            <p className="text-[11px] text-slate-400">
-              Cada edición o traducción se guarda automáticamente en su carpeta <code>MODS\</code>. Acá activás o
-              desactivás cuál cargar al jugar.
-            </p>
-          </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
-          {/* Game switcher */}
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex gap-1.5">
-              {(['T1', 'T2'] as const).map((g) => (
-                <button
-                  key={g}
-                  onClick={() => {
-                    setGame(g);
-                    loadMods(g);
-                  }}
-                  className={`px-3.5 py-1.5 rounded font-bold cursor-pointer ${
-                    game === g
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  }`}
-                >
-                  {g === 'T1' ? 'Thief 1 / Gold' : 'Thief 2: The Metal Age'}
-                </button>
-              ))}
-            </div>
-            <span className="text-[11px] text-slate-400">Sincronizado con Config Thiefs y AngelLoader</span>
-          </div>
-
-          {state && (
-            <>
-              {/* Layer 1: Base Game Translation Mod (mod_path) */}
-              <div className="bg-[#0e121b] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-emerald-300">1. Campaña Original ({game})</span>
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
-                    {state.active_base_mod ? `Activo: ${state.active_base_mod}` : 'Activo: ClanDLAN (Original)'}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    disabled={busy}
-                    onClick={() => updateMods({ base_mod: '' })}
-                    className={`px-3 py-1.5 rounded border cursor-pointer ${
-                      !state.active_base_mod
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-bold'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Traducción ClanDLAN (Base)
-                  </button>
-                  {state.base_mods.map((m) => (
-                    <button
-                      key={m.id}
-                      disabled={busy}
-                      onClick={() => updateMods({ base_mod: m.id })}
-                      className={`px-3 py-1.5 rounded border cursor-pointer ${
-                        m.active
-                          ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-amber-500/40'
-                      }`}
-                    >
-                      {m.label} ({m.id})
-                    </button>
-                  ))}
-                </div>
-                {state.base_mods.length === 0 && (
-                  <p className="text-[11px] text-slate-500">
-                    Abrí el Juego Original y guardá/traducí cualquier texto para que se cree <code>MODS\Tradu_Propia</code>{' '}
-                    automáticamente.
-                  </p>
-                )}
-              </div>
-
-              {/* Layer 2: Active FM Translation Mod (uber_mod_path) for AngelLoader */}
-              <div className="bg-[#0e121b] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sky-300">2. Fan Mission activa en AngelLoader ({game})</span>
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
-                    {state.active_fm_mod ? `Activo: ${state.active_fm_mod}` : 'Desactivado (Original FM)'}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    disabled={busy}
-                    onClick={() => updateMods({ fm_mod: '' })}
-                    className={`px-3 py-1.5 rounded border cursor-pointer ${
-                      !state.active_fm_mod
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-bold'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Desactivar (Idioma original de la FM)
-                  </button>
-                  {state.fm_mods.map((m) => (
-                    <button
-                      key={m.id}
-                      disabled={busy}
-                      onClick={() => updateMods({ fm_mod: m.id })}
-                      className={`px-3 py-1.5 rounded border cursor-pointer ${
-                        m.active
-                          ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-amber-500/40'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Cuando activás una FM acá, AngelLoader la carga con tu traducción superpuesta sin tocar los textos
-                  originales de la misión (solo 1 FM activa a la vez vía <code>uber_mod_path</code>).
-                </p>
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="p-3 border-t border-slate-800 flex justify-end">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded bg-amber-500 text-slate-950 font-semibold text-xs cursor-pointer"
-          >
-            Cerrar
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-};
+/* ==================== 6. Removed ModsModal (replaced by auto-sync) ==================== */

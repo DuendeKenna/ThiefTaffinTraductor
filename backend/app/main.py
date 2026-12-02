@@ -74,10 +74,18 @@ from .replacements import (
 async def lifespan(_app: FastAPI):
     init_db()
     ensure_corpus_indexed(force=False)
-    # Pre-import the user's example mission "The Prophet's Hand" only when DB has no projects yet
+    # Pre-import example FM if empty, and backfill T1 base game goals/objects/titles if an older DB missed them
     try:
         conn = get_conn()
         proj_count = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        t1_row = conn.execute("SELECT id FROM projects WHERE slug = 'base-game-t1'").fetchone()
+        t1_needs_backfill = False
+        if t1_row:
+            goals_cnt = conn.execute(
+                "SELECT COUNT(*) FROM segments WHERE project_id = ? AND category = 'goals'",
+                (t1_row["id"],),
+            ).fetchone()[0]
+            t1_needs_backfill = goals_cnt == 0
         conn.close()
         if proj_count == 0:
             fms = discover_available_fms()
@@ -89,6 +97,8 @@ async def lifespan(_app: FastAPI):
                         game=fm["game"],
                     )
                     break
+        elif t1_needs_backfill:
+            import_base_game("T1")
     except Exception:
         pass
     yield

@@ -7,15 +7,15 @@ import {
   Film,
   Flag,
   FolderOpen,
-  KeyRound,
   Replace,
   ScrollText,
+  Settings,
 } from 'lucide-react';
 import { api } from './api';
 import { EditorWorkspace } from './components/EditorWorkspace';
 import { LoreCorpusWorkspace } from './components/LoreCorpusWorkspace';
 import { MediaWorkspace } from './components/MediaWorkspace';
-import { ExportModal, FilesModal, FMBrowserModal, LogsModal, ModsModal, SettingsModal } from './components/Modals';
+import { ExportModal, FilesModal, FMBrowserModal, LogsModal, SettingsModal } from './components/Modals';
 import { ReplaceWorkspace } from './components/ReplaceWorkspace';
 import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
 import type { BootstrapResponse, ProjectSummary, ReplacementRule } from './types';
@@ -32,7 +32,6 @@ export const App: React.FC = () => {
   const [showFMBrowser, setShowFMBrowser] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
-  const [showMods, setShowMods] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [quickGlossaryTermEn, setQuickGlossaryTermEn] = useState('');
 
@@ -239,13 +238,6 @@ export const App: React.FC = () => {
           {activeProject && (
             <>
               <button
-                onClick={() => setShowMods(true)}
-                title="Activar/cambiar mods de traducción (Argento / Neutro / Original) sincronizado con Config Thiefs.exe"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer"
-              >
-                Mods Tradu
-              </button>
-              <button
                 onClick={() => setShowFiles(true)}
                 title="Ver y abrir archivos abiertos y exportados en Windows"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
@@ -273,14 +265,15 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setShowSettings(true)}
+            title={boot.settings.has_api_key ? 'Configuración y API Gemini OK' : 'Configurar API Key y carpetas'}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer ${
               boot.settings.has_api_key
-                ? 'bg-slate-800/80 text-emerald-300 border-emerald-500/30'
+                ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700'
                 : 'bg-rose-500/20 text-rose-200 border-rose-500/40 animate-pulse'
             }`}
           >
-            <KeyRound className="w-3.5 h-3.5" />
-            {boot.settings.has_api_key ? 'API Gemini OK' : 'Configurar API Key'}
+            <Settings className="w-3.5 h-3.5 text-amber-300" />
+            Config
           </button>
         </div>
       </header>
@@ -353,11 +346,7 @@ export const App: React.FC = () => {
         initialAngelloaderDir={boot.settings.angelloader_dir || ''}
         initialThief1Dir={boot.settings.thief1_dir || ''}
         initialThief2Dir={boot.settings.thief2_dir || ''}
-        initialT1FmsDir={boot.settings.t1_fms_dir || ''}
-        initialT2FmsDir={boot.settings.t2_fms_dir || ''}
         initialModel={boot.settings.gemini_model}
-        initialExportSubfolder={boot.settings.export_subfolder_name || '_TraduExport'}
-        initialExportCustomPath={boot.settings.export_custom_path || ''}
         keyPreview={boot.settings.gemini_api_key_preview}
         onSaved={loadBootstrap}
         notify={notify}
@@ -391,13 +380,6 @@ export const App: React.FC = () => {
           />
         </>
       )}
-
-      <ModsModal
-        open={showMods}
-        onClose={() => setShowMods(false)}
-        initialGame={activeProject?.game || 'T2'}
-        notify={notify}
-      />
 
       <LogsModal open={showLogs} onClose={() => setShowLogs(false)} />
 
