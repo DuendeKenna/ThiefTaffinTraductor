@@ -443,13 +443,15 @@ def export_project_as_mod(
 
 def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
     """
-    Automatically keep a non-destructive `MODS\\Tradu_Propia\\` (Base Game) or
-    `MODS\\TraduFM_<FM>_Propia\\` (Fan Mission) folder synced whenever edits or
-    translations are saved, without altering original files or active `cam_mod.ini` toggles.
+    Automatically keep translations synced non-destructively whenever edits or
+    translations are saved:
+    - Base games (`T1` / `T2`) -> `MODS\\Tradu_Propia\\` (never touches ClanDLAN files)
+    - Fan Missions (`fm`) -> `spanish/` subfolders inside the FM directory itself
+      (never overwrites original English files, ready to zip/distribute via AngelLoader!)
     """
     conn = get_conn()
     try:
-        proj = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
+        proj = conn.execute("SELECT id, project_kind FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not proj:
             return None
         has_work = (
@@ -464,10 +466,20 @@ def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
         )
         if not has_work:
             return None
+        is_base_game = (proj["project_kind"] or "fm") == "base_game"
     finally:
         conn.close()
 
     try:
-        return export_project_as_mod(project_id=project_id, variant_name="Propia", activate_now=False)
+        if is_base_game:
+            return export_project_as_mod(project_id=project_id, variant_name="Propia", activate_now=False)
+        from .fm_manager import export_project_to_fm
+
+        return export_project_to_fm(
+            project_id=project_id,
+            overlay_active_paths=False,
+            build_zip_package=False,
+            package_format="none",
+        )
     except Exception:
         return None
