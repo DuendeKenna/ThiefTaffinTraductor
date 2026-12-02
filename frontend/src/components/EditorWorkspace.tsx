@@ -9,6 +9,7 @@ import {
   Eye,
   Flag,
   Layers,
+  Loader2,
   Search,
   Sparkles,
   Wand2,
@@ -59,12 +60,17 @@ export const EditorWorkspace: React.FC<Props> = ({
   const [segments, setSegments] = useState<Segment[]>([]);
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
+  const [translateModal, setTranslateModal] = useState<{
+    phase: 'running' | 'success' | 'error';
+    title: string;
+    detail: string;
+    stats?: { translated: number; local: number; templates: number; review: number; model?: string };
+  } | null>(null);
 
   // Filters
   const [category, setCategory] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [onlyReview, setOnlyReview] = useState(false);
-  const [hideBaseMatches, setHideBaseMatches] = useState(true);
   const [search, setSearch] = useState('');
 
   // Selected segment & draft state
@@ -105,7 +111,7 @@ export const EditorWorkspace: React.FC<Props> = ({
         category,
         status: statusFilter,
         only_needs_review: onlyReview,
-        hide_base_matches: hideBaseMatches,
+        hide_base_matches: false,
         search,
       });
       setSegments(res.segments);
@@ -334,6 +340,17 @@ export const EditorWorkspace: React.FC<Props> = ({
       return;
     }
     setTranslating(true);
+    const scopeLabel =
+      mode === 'file' && selectedSegment
+        ? `Archivo: ${selectedSegment.file_rel_path}`
+        : mode === 'category'
+        ? `Categoría: ${CATEGORIES.find((c) => c.id === category)?.label || category}`
+        : 'Pendientes de todo el proyecto';
+    setTranslateModal({
+      phase: 'running',
+      title: 'Traduciendo con Gemini...',
+      detail: `${scopeLabel}. Esperá a que finalice el lote; no toques ni cierres la ventana.`,
+    });
     try {
       let payload: { segment_ids?: number[]; category?: string; only_pending?: boolean; max_segments?: number } = {};
       if (mode === 'file' && selectedSegment) {
@@ -346,17 +363,27 @@ export const EditorWorkspace: React.FC<Props> = ({
       }
 
       const res = await api.translateBatch(projectId, payload);
-      notify(
-        (res.local_resolved ? `Diccionario resolvió ${res.local_resolved} simples + ` : '') +
-          `Gemini tradujo ${res.translated_count} segmentos` +
-          (res.propagated_templates ? ` (+${res.propagated_templates} notas por plantilla)` : '') +
-          (res.needs_review_count ? ` • ${res.needs_review_count} marcados "A VER"` : ''),
-        'success'
-      );
+      setTranslateModal({
+        phase: 'success',
+        title: 'Traducción completada',
+        detail: `${scopeLabel} procesado correctamente y sincronizado en disco.`,
+        stats: {
+          translated: res.translated_count,
+          local: res.local_resolved || 0,
+          templates: res.propagated_templates || 0,
+          review: res.needs_review_count || 0,
+          model: res.model_used,
+        },
+      });
       onProjectMutated();
       await fetchSegments(true);
     } catch (err: any) {
-      notify(err.message || 'Error en traducción con Gemini (ver botón Logs)', 'error');
+      const errMsg = err?.message || 'Error en traducción con Gemini (ver Logs)';
+      setTranslateModal({
+        phase: 'error',
+        title: 'Error durante la traducción',
+        detail: errMsg,
+      });
     } finally {
       setTranslating(false);
     }
@@ -578,16 +605,6 @@ export const EditorWorkspace: React.FC<Props> = ({
             <option value="approved">Aprobados</option>
             <option value="base_match">Match Juego Base</option>
           </select>
-
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 bg-slate-800/50 px-2.5 py-1.5 rounded-md border border-slate-700/60 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={hideBaseMatches}
-              onChange={(e) => setHideBaseMatches(e.target.checked)}
-              className="accent-amber-500"
-            />
-            Solo textos nuevos FM
-          </label>
 
           <button
             onClick={handleResolveLocal}
@@ -1191,6 +1208,74 @@ export const EditorWorkspace: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Blocking Gemini Translation Progress / Result Modal */}
+      {translateModal && (
+        <div className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#131824] border border-slate-700 rounded-xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3">
+              {translateModal.phase === 'running' ? (
+                <Loader2 className="w-6 h-6 text-amber-400 animate-spin shrink-0" />
+              ) : translateModal.phase === 'success' ? (
+                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-6 h-6 text-rose-400 shrink-0" />
+              )}
+              <div>
+                <h3
+                  className={`text-sm font-bold ${
+                    translateModal.phase === 'running'
+                      ? 'text-amber-300'
+                      : translateModal.phase === 'success'
+                      ? 'text-emerald-300'
+                      : 'text-rose-300'
+                  }`}
+                >
+                  {translateModal.title}
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5 whitespace-pre-wrap">{translateModal.detail}</p>
+              </div>
+            </div>
+
+            {translateModal.stats && (
+              <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <span className="text-slate-400">Traducidos (Gemini): </span>
+                  <strong className="text-emerald-300">{translateModal.stats.translated}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400">Diccionario Local: </span>
+                  <strong className="text-sky-300">{translateModal.stats.local}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400">Plantillas propagadas: </span>
+                  <strong className="text-purple-300">{translateModal.stats.templates}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400">Marcados A VER: </span>
+                  <strong className="text-amber-300">{translateModal.stats.review}</strong>
+                </div>
+                {translateModal.stats.model && (
+                  <div className="col-span-2 text-[11px] text-slate-400 pt-1 border-t border-slate-800">
+                    Modelo: <code className="text-slate-200">{translateModal.stats.model}</code>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {translateModal.phase !== 'running' && (
+              <div className="flex justify-end">
+                <button
+                  onClick={() => setTranslateModal(null)}
+                  className="px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

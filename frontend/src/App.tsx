@@ -31,6 +31,7 @@ export const App: React.FC = () => {
   // Modals & project discovery
   const [baseGames, setBaseGames] = useState<BaseGameEntry[]>([]);
   const [discoveredFms, setDiscoveredFms] = useState<DiscoveredFM[]>([]);
+  const [angelloaderFound, setAngelloaderFound] = useState(true);
   const [switchingProject, setSwitchingProject] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -64,6 +65,7 @@ export const App: React.FC = () => {
       setReplacementRules(repRes.rules);
       setBaseGames(discRes.base_games || []);
       setDiscoveredFms(discRes.fms || []);
+      setAngelloaderFound(discRes.angelloader_found ?? true);
       if (data.projects.length > 0) {
         setActiveProject((prev) => {
           if (!prev) return data.projects[0];
@@ -77,6 +79,10 @@ export const App: React.FC = () => {
 
   const handleSelectProjectKey = async (val: string) => {
     if (!boot || !val) return;
+    if (val === 'action:locate-angelloader') {
+      setShowSettings(true);
+      return;
+    }
     if (val.startsWith('proj:')) {
       const pid = Number(val.slice(5));
       const found = boot.projects.find((p) => p.id === pid);
@@ -193,16 +199,7 @@ export const App: React.FC = () => {
             <ScrollText className="w-5 h-5 text-amber-300" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                Keeper&apos;s Desk
-              </span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                ES-AR • Thief 1 &amp; 2
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 mt-0.5">
+            <div className="flex items-center gap-1.5">
               <select
                 disabled={switchingProject}
                 value={
@@ -215,11 +212,16 @@ export const App: React.FC = () => {
                     : ''
                 }
                 onChange={(e) => handleSelectProjectKey(e.target.value)}
-                className="bg-[#0b0d13] border border-slate-700/80 rounded px-2 py-0.5 text-sm font-semibold text-slate-100 outline-none max-w-[320px] truncate cursor-pointer"
+                className="bg-[#0b0d13] border border-slate-700/80 rounded px-2.5 py-1 text-sm font-semibold text-slate-100 outline-none max-w-[320px] truncate cursor-pointer"
               >
                 {!activeProject && (
                   <option value="" className="bg-[#131824] text-slate-400">
                     Seleccioná juego o Fan Mission...
+                  </option>
+                )}
+                {!angelloaderFound && (
+                  <option value="action:locate-angelloader" className="bg-[#131824] text-amber-300 font-semibold">
+                    📁 Ubicar AngelLoader...
                   </option>
                 )}
                 {baseGames.length > 0 && (

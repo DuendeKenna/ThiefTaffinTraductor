@@ -48,7 +48,10 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ api_key: apiKey, model }) }
     ),
 
-  discoverFMs: () => requestJson<{ base_games: BaseGameEntry[]; fms: DiscoveredFM[] }>('/api/fms/discover'),
+  discoverFMs: () =>
+    requestJson<{ angelloader_found?: boolean; base_games: BaseGameEntry[]; fms: DiscoveredFM[] }>(
+      '/api/fms/discover'
+    ),
 
   importBaseGame: (game: 'T1' | 'T2') =>
     requestJson<{ ok: boolean; project: ProjectSummary }>(

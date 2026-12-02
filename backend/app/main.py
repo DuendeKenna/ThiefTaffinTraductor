@@ -31,6 +31,7 @@ from .db import (
     get_settings,
     get_style_guide_markdown,
     init_db,
+    read_angelloader_paths,
     save_style_guide_markdown,
     update_settings,
     utc_now_iso,
@@ -302,7 +303,9 @@ def api_test_gemini(req: TestGeminiReq):
 
 @app.get("/api/fms/discover")
 def api_discover_fms():
+    al = read_angelloader_paths(get_settings())
     return {
+        "angelloader_found": bool(al.get("angelloader_dir")),
         "base_games": discover_base_games(),
         "fms": discover_available_fms(),
     }
