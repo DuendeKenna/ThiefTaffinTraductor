@@ -55,9 +55,16 @@ export const MediaWorkspace: React.FC<Props> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [streamError, setStreamError] = useState('');
+  const [cacheStats, setCacheStats] = useState<{ file_count: number; total_bytes: number; cache_dir: string } | null>(
+    null
+  );
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+
+  const refreshCacheStats = () => {
+    api.getMediaCacheStats().then(setCacheStats).catch(() => {});
+  };
 
   const loadMedia = async (preserveSelectedId?: number) => {
     setLoading(true);
@@ -88,6 +95,7 @@ export const MediaWorkspace: React.FC<Props> = ({
   useEffect(() => {
     setSelected(null);
     loadMedia();
+    refreshCacheStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, includeBarks]);
 
@@ -98,6 +106,21 @@ export const MediaWorkspace: React.FC<Props> = ({
     setCurrentMs(0);
     setIsPlaying(false);
     setStreamError('');
+    setTimeout(refreshCacheStats, 1200);
+  };
+
+  const handleClearCache = async () => {
+    try {
+      const res = await api.clearMediaCache();
+      refreshCacheStats();
+      const mb = (res.freed_bytes / (1024 * 1024)).toFixed(1);
+      notify(
+        `Caché de videos vaciada (${res.deleted_files} archivos / ${mb} MB liberados). Los .avi originales están intactos.`,
+        'success'
+      );
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
   };
 
   const activePlayer = (): HTMLMediaElement | null =>
@@ -327,6 +350,25 @@ export const MediaWorkspace: React.FC<Props> = ({
               </button>
             ))
           )}
+        </div>
+
+        {/* Footer: Temporary MP4 Cache Cleaner */}
+        <div className="px-3 py-2 border-t border-slate-800 bg-[#0b0d13] flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="min-w-0">
+            <span className="text-slate-400">Caché MP4: </span>
+            <strong className="text-slate-200 font-mono">
+              {cacheStats ? `${(cacheStats.total_bytes / (1024 * 1024)).toFixed(1)} MB` : '0.0 MB'}
+            </strong>
+            <span className="text-slate-500 ml-1">({cacheStats?.file_count ?? 0})</span>
+          </div>
+          <button
+            onClick={handleClearCache}
+            disabled={!cacheStats || cacheStats.file_count === 0}
+            title="Elimina los .mp4 temporales de data/media_cache (no toca los .avi originales)"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700 cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            <Trash2 className="w-3 h-3" /> Vaciar caché
+          </button>
         </div>
       </div>
 

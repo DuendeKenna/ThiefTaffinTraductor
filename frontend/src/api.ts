@@ -180,6 +180,14 @@ export const api = {
   rescanMedia: (projectId: number) =>
     requestJson<{ ok: boolean }>(`/api/projects/${projectId}/media/rescan`, { method: 'POST' }),
 
+  getMediaCacheStats: () =>
+    requestJson<{ file_count: number; total_bytes: number; cache_dir: string }>('/api/media-cache/stats'),
+
+  clearMediaCache: () =>
+    requestJson<{ ok: boolean; deleted_files: number; freed_bytes: number }>('/api/media-cache', {
+      method: 'DELETE',
+    }),
+
   transcribeMedia: (projectId: number, mediaId: number) =>
     requestJson<{ ok: boolean; media: MediaAsset }>(
       `/api/projects/${projectId}/media/${mediaId}/transcribe`,

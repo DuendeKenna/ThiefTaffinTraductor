@@ -61,6 +61,9 @@ export const SettingsModal: React.FC<{
   const [exportCustomPath, setExportCustomPath] = useState(initialExportCustomPath || '');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [cacheStats, setCacheStats] = useState<{ file_count: number; total_bytes: number; cache_dir: string } | null>(
+    null
+  );
 
   useEffect(() => {
     setModel(initialModel || 'gemini-2.5-flash');
@@ -71,6 +74,9 @@ export const SettingsModal: React.FC<{
     setT2FmsDir(initialT2FmsDir || '');
     setExportSubfolder(initialExportSubfolder || '_TraduExport');
     setExportCustomPath(initialExportCustomPath || '');
+    if (open) {
+      api.getMediaCacheStats().then(setCacheStats).catch(() => {});
+    }
   }, [
     initialModel,
     initialMxpackPath,
@@ -240,6 +246,33 @@ export const SettingsModal: React.FC<{
               />
               <p className="text-[10px] text-slate-500 mt-1">Si la completás, pisa la subcarpeta por defecto.</p>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 bg-[#0b0d13] border border-slate-800 rounded px-3 py-2">
+            <div className="min-w-0">
+              <span className="text-slate-300 font-medium">Caché temporal de videos MP4: </span>
+              <span className="text-amber-300 font-mono">
+                {cacheStats ? `${(cacheStats.total_bytes / (1024 * 1024)).toFixed(1)} MB (${cacheStats.file_count} archivos)` : '0.0 MB'}
+              </span>
+              <p className="text-[10px] text-slate-500 truncate">
+                {cacheStats?.cache_dir || 'data/media_cache'} (los .avi originales nunca se modifican)
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!cacheStats || cacheStats.file_count === 0}
+              onClick={async () => {
+                const res = await api.clearMediaCache();
+                api.getMediaCacheStats().then(setCacheStats).catch(() => {});
+                notify(
+                  `Caché de videos vaciada (${res.deleted_files} archivos, ${(res.freed_bytes / (1024 * 1024)).toFixed(1)} MB liberados).`,
+                  'success'
+                );
+              }}
+              className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-200 hover:text-rose-300 border border-slate-700 text-[11px] cursor-pointer disabled:opacity-40 shrink-0"
+            >
+              Vaciar caché
+            </button>
           </div>
 
           {testResult && (

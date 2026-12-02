@@ -24,6 +24,7 @@ from .db import (
     BUNDLE_DIR,
     DATA_DIR,
     EXPORTS_DIR,
+    MEDIA_CACHE_DIR,
     ROOT_DIR,
     get_conn,
     get_faction_registers,
@@ -691,6 +692,35 @@ def api_rescan_media(project_id: int):
         return {"ok": True}
     finally:
         conn.close()
+
+
+@app.get("/api/media-cache/stats")
+def api_media_cache_stats():
+    MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    files = [p for p in MEDIA_CACHE_DIR.rglob("*") if p.is_file()]
+    total_bytes = sum(p.stat().st_size for p in files)
+    return {
+        "file_count": len(files),
+        "total_bytes": total_bytes,
+        "cache_dir": str(MEDIA_CACHE_DIR),
+    }
+
+
+@app.delete("/api/media-cache")
+def api_clear_media_cache():
+    MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    deleted = 0
+    freed = 0
+    for p in list(MEDIA_CACHE_DIR.rglob("*")):
+        if p.is_file():
+            sz = p.stat().st_size
+            try:
+                p.unlink()
+                deleted += 1
+                freed += sz
+            except OSError:
+                pass
+    return {"ok": True, "deleted_files": deleted, "freed_bytes": freed}
 
 
 @app.get("/api/projects/{project_id}/media/{media_id}/stream")
