@@ -7,6 +7,7 @@ import {
   Film,
   Flag,
   FolderOpen,
+  RefreshCw,
   Replace,
   ScrollText,
   Settings,
@@ -15,10 +16,10 @@ import { api } from './api';
 import { EditorWorkspace } from './components/EditorWorkspace';
 import { LoreCorpusWorkspace } from './components/LoreCorpusWorkspace';
 import { MediaWorkspace } from './components/MediaWorkspace';
-import { ExportModal, FilesModal, FMBrowserModal, LogsModal, SettingsModal } from './components/Modals';
+import { ExportModal, FilesModal, LogsModal, SettingsModal } from './components/Modals';
 import { ReplaceWorkspace } from './components/ReplaceWorkspace';
 import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
-import type { BootstrapResponse, ProjectSummary, ReplacementRule } from './types';
+import type { BaseGameEntry, BootstrapResponse, DiscoveredFM, ProjectSummary, ReplacementRule } from './types';
 
 type TabId = 'editor' | 'replace' | 'media' | 'lore' | 'style';
 
@@ -27,9 +28,11 @@ export const App: React.FC = () => {
   const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('editor');
 
-  // Modals
+  // Modals & project discovery
+  const [baseGames, setBaseGames] = useState<BaseGameEntry[]>([]);
+  const [discoveredFms, setDiscoveredFms] = useState<DiscoveredFM[]>([]);
+  const [switchingProject, setSwitchingProject] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [showFMBrowser, setShowFMBrowser] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
@@ -52,9 +55,15 @@ export const App: React.FC = () => {
 
   const loadBootstrap = async () => {
     try {
-      const [data, repRes] = await Promise.all([api.bootstrap(), api.listReplacements()]);
+      const [data, repRes, discRes] = await Promise.all([
+        api.bootstrap(),
+        api.listReplacements(),
+        api.discoverFMs(),
+      ]);
       setBoot(data);
       setReplacementRules(repRes.rules);
+      setBaseGames(discRes.base_games || []);
+      setDiscoveredFms(discRes.fms || []);
       if (data.projects.length > 0) {
         setActiveProject((prev) => {
           if (!prev) return data.projects[0];
@@ -63,6 +72,80 @@ export const App: React.FC = () => {
       }
     } catch (err: any) {
       notify(err.message || 'Error conectando con el servidor local', 'error');
+    }
+  };
+
+  const handleSelectProjectKey = async (val: string) => {
+    if (!boot || !val) return;
+    if (val.startsWith('proj:')) {
+      const pid = Number(val.slice(5));
+      const found = boot.projects.find((p) => p.id === pid);
+      if (found) setActiveProject(found);
+      return;
+    }
+    if (val.startsWith('base:')) {
+      const game = val.slice(5) as 'T1' | 'T2';
+      const bg = baseGames.find((b) => b.game === game);
+      if (bg?.imported_project_id) {
+        const found = boot.projects.find((p) => p.id === bg.imported_project_id);
+        if (found) {
+          setActiveProject(found);
+          return;
+        }
+      }
+      setSwitchingProject(true);
+      try {
+        const res = await api.importBaseGame(game);
+        setActiveProject(res.project);
+        await loadBootstrap();
+        notify(`"${res.project.title}" cargado.`, 'success');
+      } catch (err: any) {
+        notify(err.message, 'error');
+      } finally {
+        setSwitchingProject(false);
+      }
+      return;
+    }
+    if (val.startsWith('fm:')) {
+      const fmPath = val.slice(3);
+      const fm = discoveredFms.find((f) => f.path === fmPath);
+      if (!fm) return;
+      if (fm.imported_project_id) {
+        const found = boot.projects.find((p) => p.id === fm.imported_project_id);
+        if (found) {
+          setActiveProject(found);
+          return;
+        }
+      }
+      setSwitchingProject(true);
+      try {
+        const res = await api.importFM(fm.path, fm.archive_path, fm.game);
+        setActiveProject(res.project);
+        await loadBootstrap();
+        notify(`Misión "${res.project.title}" cargada e indexada.`, 'success');
+      } catch (err: any) {
+        notify(err.message, 'error');
+      } finally {
+        setSwitchingProject(false);
+      }
+    }
+  };
+
+  const handleReloadActiveProject = async () => {
+    if (!activeProject) return;
+    setSwitchingProject(true);
+    try {
+      const res =
+        activeProject.project_kind === 'base_game'
+          ? await api.importBaseGame(activeProject.game)
+          : await api.importFM(activeProject.fm_path, activeProject.archive_path, activeProject.game);
+      setActiveProject(res.project);
+      await loadBootstrap();
+      notify(`"${res.project.title}" re-escaneado desde disco.`, 'success');
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSwitchingProject(false);
     }
   };
 
@@ -119,32 +202,66 @@ export const App: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex items-center gap-2 mt-0.5">
-              {boot.projects.length > 0 && activeProject ? (
-                <select
-                  value={activeProject.id}
-                  onChange={(e) => {
-                    const found = boot.projects.find((p) => p.id === Number(e.target.value));
-                    if (found) setActiveProject(found);
-                  }}
-                  className="bg-transparent text-sm font-semibold text-slate-100 outline-none max-w-[300px] truncate cursor-pointer"
-                >
-                  {boot.projects.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-[#131824] text-slate-100">
+            <div className="flex items-center gap-1.5 mt-0.5">
+              <select
+                disabled={switchingProject}
+                value={
+                  activeProject
+                    ? activeProject.project_kind === 'base_game'
+                      ? `base:${activeProject.game}`
+                      : discoveredFms.some((f) => f.path === activeProject.fm_path)
+                      ? `fm:${activeProject.fm_path}`
+                      : `proj:${activeProject.id}`
+                    : ''
+                }
+                onChange={(e) => handleSelectProjectKey(e.target.value)}
+                className="bg-[#0b0d13] border border-slate-700/80 rounded px-2 py-0.5 text-sm font-semibold text-slate-100 outline-none max-w-[320px] truncate cursor-pointer"
+              >
+                {!activeProject && (
+                  <option value="" className="bg-[#131824] text-slate-400">
+                    Seleccioná juego o Fan Mission...
+                  </option>
+                )}
+                {baseGames.length > 0 && (
+                  <optgroup label="Juegos Originales" className="bg-[#131824] text-emerald-300">
+                    {baseGames.map((bg) => (
+                      <option key={bg.slug} value={`base:${bg.game}`} className="bg-[#131824] text-slate-100">
+                        [{bg.game}] {bg.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {discoveredFms.length > 0 && (
+                  <optgroup label="Fan Missions (AngelLoader)" className="bg-[#131824] text-amber-300">
+                    {discoveredFms.map((fm) => (
+                      <option key={fm.path} value={`fm:${fm.path}`} className="bg-[#131824] text-slate-100">
+                        [{fm.game}] {fm.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {boot.projects
+                  .filter(
+                    (p) =>
+                      p.project_kind !== 'base_game' && !discoveredFms.some((f) => f.path === p.fm_path)
+                  )
+                  .map((p) => (
+                    <option key={p.id} value={`proj:${p.id}`} className="bg-[#131824] text-slate-100">
                       [{p.game}] {p.title}
                     </option>
                   ))}
-                </select>
-              ) : (
-                <span className="text-xs text-slate-400">Ninguna misión seleccionada</span>
-              )}
+              </select>
 
-              <button
-                onClick={() => setShowFMBrowser(true)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
-              >
-                <FolderOpen className="w-3 h-3" /> Cambiar / Importar FM
-              </button>
+              {activeProject && (
+                <button
+                  onClick={handleReloadActiveProject}
+                  disabled={switchingProject}
+                  title="Recargar / re-escanear archivos desde disco"
+                  className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${switchingProject ? 'animate-spin' : ''}`} />
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -349,17 +466,6 @@ export const App: React.FC = () => {
         initialModel={boot.settings.gemini_model}
         keyPreview={boot.settings.gemini_api_key_preview}
         onSaved={loadBootstrap}
-        notify={notify}
-      />
-
-      <FMBrowserModal
-        open={showFMBrowser}
-        onClose={() => setShowFMBrowser(false)}
-        onImported={(proj) => {
-          loadBootstrap();
-          setActiveProject(proj);
-          setActiveTab('editor');
-        }}
         notify={notify}
       />
 
