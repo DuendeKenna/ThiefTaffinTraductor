@@ -61,11 +61,14 @@ export const EditorWorkspace: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [translateModal, setTranslateModal] = useState<{
-    phase: 'running' | 'success' | 'error';
+    phase: 'running' | 'success' | 'cancelled' | 'error';
     title: string;
     detail: string;
+    batchCurrent?: number;
+    batchTotal?: number;
     stats?: { translated: number; local: number; templates: number; review: number; model?: string };
   } | null>(null);
+  const cancelTranslateRef = useRef(false);
 
   // Filters
   const [category, setCategory] = useState('');
@@ -340,50 +343,151 @@ export const EditorWorkspace: React.FC<Props> = ({
       return;
     }
     setTranslating(true);
+    cancelTranslateRef.current = false;
     const scopeLabel =
       mode === 'file' && selectedSegment
         ? `Archivo: ${selectedSegment.file_rel_path}`
         : mode === 'category'
         ? `Categoría: ${CATEGORIES.find((c) => c.id === category)?.label || category}`
-        : 'Pendientes de todo el proyecto';
-    setTranslateModal({
-      phase: 'running',
-      title: 'Traduciendo con Gemini...',
-      detail: `${scopeLabel}. Esperá a que finalice el lote; no toques ni cierres la ventana.`,
-    });
+        : 'Todos los pendientes del proyecto';
+
     try {
-      let payload: { segment_ids?: number[]; category?: string; only_pending?: boolean; max_segments?: number } = {};
+      let localResolved = 0;
+      let batches: number[][] = [];
+
       if (mode === 'file' && selectedSegment) {
         const ids = fileSiblings.map((s) => s.id);
-        payload = { segment_ids: ids.length ? ids : [selectedSegment.id], only_pending: false };
-      } else if (mode === 'category') {
-        payload = { category: category || undefined, only_pending: true, max_segments: 50 };
+        batches = [ids.length ? ids : [selectedSegment.id]];
       } else {
-        payload = { only_pending: true, max_segments: 80 };
+        setTranslateModal({
+          phase: 'running',
+          title: 'Preparando lotes de traducción...',
+          detail: `${scopeLabel} — resolviendo ítems simples con Diccionario Local...`,
+        });
+        const catParam = mode === 'category' ? category : '';
+        const locRes = await api.resolveLocal(projectId, catParam);
+        localResolved = locRes.resolved_count || 0;
+
+        const pendingRes = await api.listSegments(projectId, {
+          category: catParam,
+          status: 'pending',
+          hide_base_matches: false,
+        });
+        const pendingSegs = pendingRes.segments || [];
+
+        // Group by file_rel_path so multi-page books stay cohesive, capped at ~24 segments per batch
+        const BATCH_LIMIT = 24;
+        let curBatch: number[] = [];
+        let lastFile = '';
+        for (const seg of pendingSegs) {
+          if (
+            curBatch.length >= BATCH_LIMIT ||
+            (curBatch.length >= 12 && seg.file_rel_path !== lastFile)
+          ) {
+            batches.push(curBatch);
+            curBatch = [];
+          }
+          curBatch.push(seg.id);
+          lastFile = seg.file_rel_path;
+        }
+        if (curBatch.length > 0) batches.push(curBatch);
       }
 
-      const res = await api.translateBatch(projectId, payload);
+      if (batches.length === 0) {
+        setTranslateModal({
+          phase: 'success',
+          title: 'Sin pendientes para Gemini',
+          detail:
+            localResolved > 0
+              ? `El Diccionario Local resolvió ${localResolved} textos simples sin necesidad de gastar IA.`
+              : `No quedan textos pendientes en ${scopeLabel}.`,
+          stats: { translated: 0, local: localResolved, templates: 0, review: 0 },
+        });
+        onProjectMutated();
+        await fetchSegments(true);
+        return;
+      }
+
+      let totalTranslated = 0;
+      let totalTemplates = 0;
+      let totalReview = 0;
+      let lastModel = '';
+
+      for (let i = 0; i < batches.length; i++) {
+        if (cancelTranslateRef.current) {
+          setTranslateModal({
+            phase: 'cancelled',
+            title: 'Traducción pausada por el usuario',
+            detail: `Se completaron ${i} de ${batches.length} lotes. Todo lo traducido hasta acá ya quedó guardado.`,
+            batchCurrent: i,
+            batchTotal: batches.length,
+            stats: {
+              translated: totalTranslated,
+              local: localResolved,
+              templates: totalTemplates,
+              review: totalReview,
+              model: lastModel || undefined,
+            },
+          });
+          onProjectMutated();
+          await fetchSegments(true);
+          return;
+        }
+
+        const remaining = batches.length - i;
+        setTranslateModal({
+          phase: 'running',
+          title: `Traduciendo con Gemini — Lote ${i + 1} de ${batches.length}`,
+          detail: `${scopeLabel} • Faltan ${remaining} ${remaining === 1 ? 'lote' : 'lotes'} (${batches[i].length} textos en este lote).`,
+          batchCurrent: i + 1,
+          batchTotal: batches.length,
+          stats: {
+            translated: totalTranslated,
+            local: localResolved,
+            templates: totalTemplates,
+            review: totalReview,
+            model: lastModel || undefined,
+          },
+        });
+
+        const res = await api.translateBatch(projectId, {
+          segment_ids: batches[i],
+          only_pending: false,
+        });
+        totalTranslated += res.translated_count || 0;
+        totalTemplates += res.propagated_templates || 0;
+        totalReview += res.needs_review_count || 0;
+        if (res.model_used) lastModel = res.model_used;
+      }
+
       setTranslateModal({
         phase: 'success',
         title: 'Traducción completada',
-        detail: `${scopeLabel} procesado correctamente y sincronizado en disco.`,
+        detail: `${scopeLabel} — se procesaron todos los lotes (${batches.length}/${batches.length}) y se guardaron en disco.`,
+        batchCurrent: batches.length,
+        batchTotal: batches.length,
         stats: {
-          translated: res.translated_count,
-          local: res.local_resolved || 0,
-          templates: res.propagated_templates || 0,
-          review: res.needs_review_count || 0,
-          model: res.model_used,
+          translated: totalTranslated,
+          local: localResolved,
+          templates: totalTemplates,
+          review: totalReview,
+          model: lastModel || undefined,
         },
       });
       onProjectMutated();
       await fetchSegments(true);
     } catch (err: any) {
       const errMsg = err?.message || 'Error en traducción con Gemini (ver Logs)';
-      setTranslateModal({
+      setTranslateModal((prev) => ({
         phase: 'error',
         title: 'Error durante la traducción',
         detail: errMsg,
-      });
+        batchCurrent: prev?.batchCurrent,
+        batchTotal: prev?.batchTotal,
+        stats: prev?.stats,
+      }));
+      onProjectMutated();
+      await fetchSegments(true);
     } finally {
       setTranslating(false);
     }
@@ -1228,6 +1332,8 @@ export const EditorWorkspace: React.FC<Props> = ({
                       ? 'text-amber-300'
                       : translateModal.phase === 'success'
                       ? 'text-emerald-300'
+                      : translateModal.phase === 'cancelled'
+                      ? 'text-sky-300'
                       : 'text-rose-300'
                   }`}
                 >
@@ -1236,6 +1342,30 @@ export const EditorWorkspace: React.FC<Props> = ({
                 <p className="text-xs text-slate-300 mt-0.5 whitespace-pre-wrap">{translateModal.detail}</p>
               </div>
             </div>
+
+            {translateModal.batchTotal && translateModal.batchTotal > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>
+                    Progreso: {translateModal.batchCurrent ?? 0} / {translateModal.batchTotal} lotes
+                  </span>
+                  <span className="font-mono text-amber-300">
+                    {Math.round(((translateModal.batchCurrent ?? 0) / translateModal.batchTotal) * 100)}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-500 to-emerald-400 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(((translateModal.batchCurrent ?? 0) / translateModal.batchTotal) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             {translateModal.stats && (
               <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 grid grid-cols-2 gap-2 text-xs">
@@ -1263,7 +1393,18 @@ export const EditorWorkspace: React.FC<Props> = ({
               </div>
             )}
 
-            {translateModal.phase !== 'running' && (
+            {translateModal.phase === 'running' ? (
+              <div className="flex justify-end">
+                <button
+                  onClick={() => {
+                    cancelTranslateRef.current = true;
+                  }}
+                  className="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs cursor-pointer"
+                >
+                  Detener al terminar este lote
+                </button>
+              </div>
+            ) : (
               <div className="flex justify-end">
                 <button
                   onClick={() => setTranslateModal(null)}
