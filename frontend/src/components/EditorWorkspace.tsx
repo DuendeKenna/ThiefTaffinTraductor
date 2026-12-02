@@ -135,7 +135,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   useEffect(() => {
     fetchSegments(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, category, statusFilter, onlyReview, hideBaseMatches]);
+  }, [projectId, category, statusFilter, onlyReview]);
 
   // Debounced search
   useEffect(() => {
