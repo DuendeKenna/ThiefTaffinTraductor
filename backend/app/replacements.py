@@ -17,17 +17,6 @@ from .db import get_conn, utc_now_iso
 
 DEFAULT_REPLACEMENT_RULES: list[dict[str, Any]] = [
     {
-        "find_text": r"(?:consegu[ií]|obten[eé]|rob[aá]|alcanz[aá]|junt[aá]|reun[ií]|llevate|hazte\s+con)\s+(?:al\s+menos\s+|un\s+m[ií]nimo\s+de\s+)?(\d[\d.,]*)\s+(?:monedas?\s+de\s+|de\s+|en\s+)?bot[ií]n",
-        "replace_text": "Lucrá $1",
-        "match_whole_word": 0,
-        "case_sensitive": 0,
-        "preserve_case": 1,
-        "is_regex": 1,
-        "scope_category": "goals",
-        "enabled": 1,
-        "notes": 'Regla especial ("Get X loot"): convierte objetivos de botín en "Lucrá X" sin afectar otros "conseguí".',
-    },
-    {
         "find_text": "coste",
         "replace_text": "costo",
         "match_whole_word": 1,

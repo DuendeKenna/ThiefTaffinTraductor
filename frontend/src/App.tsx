@@ -206,7 +206,7 @@ export const App: React.FC = () => {
             }`}
           >
             <BookMarked className="w-3.5 h-3.5" />
-            Lore &amp; Corpus ({boot.counts.corpus})
+            Glosario Lore ({boot.counts.glossary})
           </button>
 
           <button

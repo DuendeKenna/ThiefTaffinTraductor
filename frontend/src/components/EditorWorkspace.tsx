@@ -694,20 +694,6 @@ export const EditorWorkspace: React.FC<Props> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 mt-1.5">
-                    <label className="text-[11px] text-slate-400">Registro / Facción:</label>
-                    <select
-                      value={draftRegister}
-                      onChange={(e) => setDraftRegister(e.target.value)}
-                      className="bg-[#0b0d13] border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 outline-none"
-                    >
-                      {Object.entries(registers).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">

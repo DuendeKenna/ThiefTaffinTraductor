@@ -38,9 +38,18 @@ STYLE_GUIDE_MD_PATH = DATA_DIR / "guia_estilo_argentina.md"
 MEDIA_CACHE_DIR = DATA_DIR / "media_cache"
 EXPORTS_DIR = DATA_DIR / "exports"
 
-DEFAULT_MXPACK_PATH = (
-    r"C:\MXP.dev\MXPack-Thief" if pathlib.Path(r"C:\MXP.dev\MXPack-Thief").exists() else ""
-)
+def _detect_default_mxpack_path() -> str:
+    # Si TTT.exe corre desde <MXPack>\ArgenTafferTweaks\Traductor\TTT.exe
+    if ROOT_DIR.parent.name.lower() == "argentaffertweaks":
+        pack_root = ROOT_DIR.parents[1]
+        if pack_root.exists():
+            return str(pack_root)
+    if pathlib.Path(r"C:\MXP.dev\MXPack-Thief").exists():
+        return r"C:\MXP.dev\MXPack-Thief"
+    return ""
+
+
+DEFAULT_MXPACK_PATH = _detect_default_mxpack_path()
 
 
 def resolve_game_dir(game: str, settings: dict[str, str] | None = None) -> pathlib.Path | None:
@@ -311,7 +320,12 @@ def init_db() -> None:
         if "reference_es" not in existing_scols:
             conn.execute("ALTER TABLE segments ADD COLUMN reference_es TEXT NOT NULL DEFAULT '';")
 
-        # Seed replacement rules (including special rules) if missing
+        # Remove deprecated special loot regex rule if it was seeded previously
+        conn.execute(
+            "DELETE FROM replacement_rules WHERE is_regex = 1 AND (find_text LIKE '%bot[ií]n%' OR find_text LIKE '%botin%')"
+        )
+
+        # Seed replacement rules if missing
         from .replacements import DEFAULT_REPLACEMENT_RULES
         for rr in DEFAULT_REPLACEMENT_RULES:
             conn.execute(

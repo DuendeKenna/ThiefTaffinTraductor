@@ -1,5 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Film, Flag, Mic, Play, Plus, Save, Sparkles, Trash2, Volume2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Film,
+  Flag,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
 import { api } from '../api';
 import type { MediaAsset, MediaCue } from '../types';
 
@@ -8,6 +23,15 @@ interface Props {
   hasApiKey: boolean;
   onOpenSettings: () => void;
   notify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
+}
+
+function formatTimecode(ms: number): string {
+  const safe = Math.max(0, ms);
+  const totalSec = Math.floor(safe / 1000);
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  const tenths = Math.floor((safe % 1000) / 100);
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${tenths}`;
 }
 
 export const MediaWorkspace: React.FC<Props> = ({
@@ -19,27 +43,45 @@ export const MediaWorkspace: React.FC<Props> = ({
   const [mediaList, setMediaList] = useState<MediaAsset[]>([]);
   const [barkCount, setBarkCount] = useState(0);
   const [includeBarks, setIncludeBarks] = useState(false);
+  const [kindFilter, setKindFilter] = useState<'all' | 'movie' | 'audio'>('all');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(false);
+
   const [selected, setSelected] = useState<MediaAsset | null>(null);
   const [cues, setCues] = useState<MediaCue[]>([]);
   const [speaker, setSpeaker] = useState('');
   const [transcribing, setTranscribing] = useState(false);
+  const [currentMs, setCurrentMs] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [streamError, setStreamError] = useState('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
 
-  const loadMedia = async () => {
+  const loadMedia = async (preserveSelectedId?: number) => {
+    setLoading(true);
     try {
       const res = await api.listMedia(projectId, includeBarks);
       setMediaList(res.media);
       setBarkCount(res.bark_bank_count);
-      if (res.media.length > 0 && !selected) {
+      const targetId = preserveSelectedId ?? selected?.id;
+      if (targetId) {
+        const fresh = res.media.find((m) => m.id === targetId);
+        if (fresh) {
+          selectAsset(fresh);
+          return;
+        }
+      }
+      if (res.media.length > 0) {
         selectAsset(res.media[0]);
-      } else if (selected) {
-        const fresh = res.media.find((m) => m.id === selected.id);
-        if (fresh) selectAsset(fresh);
+      } else {
+        setSelected(null);
       }
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -53,6 +95,22 @@ export const MediaWorkspace: React.FC<Props> = ({
     setSelected(m);
     setCues(m.cues || []);
     setSpeaker(m.speaker_hint || '');
+    setCurrentMs(0);
+    setIsPlaying(false);
+    setStreamError('');
+  };
+
+  const activePlayer = (): HTMLMediaElement | null =>
+    selected?.asset_kind === 'movie' ? videoRef.current : audioRef.current;
+
+  const handleRescan = async () => {
+    try {
+      await api.rescanMedia(projectId);
+      await loadMedia(selected?.id);
+      notify('Carpeta Movies/ y snd/ re-escaneada.', 'success');
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
   };
 
   const handleTranscribeWithGemini = async () => {
@@ -79,266 +137,490 @@ export const MediaWorkspace: React.FC<Props> = ({
 
   const handleSaveCues = async () => {
     if (!selected) return;
-    const hasReview = cues.some((c) => c.needs_review);
+    const sorted = [...cues].sort((a, b) => a.time_ms - b.time_ms);
+    setCues(sorted);
+    const hasReview = sorted.some((c) => c.needs_review);
     try {
       await api.saveMediaCues(projectId, selected.id, {
         speaker_hint: speaker,
-        cues,
+        cues: sorted,
         status: hasReview ? 'needs_review' : 'approved',
       });
-      notify('Subtítulos guardados. Se compilarán en subtitles/spanish/fm_generated_es.sub al exportar.', 'success');
-      loadMedia();
+      notify('Subtítulos guardados en la base del proyecto.', 'success');
+      await loadMedia(selected.id);
     } catch (err: any) {
       notify(err.message, 'error');
     }
   };
 
-  const seekToMs = (ms: number) => {
-    const sec = Math.max(0, ms / 1000);
-    if (selected?.asset_kind === 'movie' && videoRef.current) {
-      videoRef.current.currentTime = sec;
-      videoRef.current.play();
-    } else if (audioRef.current) {
-      audioRef.current.currentTime = sec;
-      audioRef.current.play();
+  const seekToMs = (ms: number, autoPlay = true) => {
+    const player = activePlayer();
+    if (!player) return;
+    const targetSec = Math.max(0, ms / 1000);
+    player.currentTime = targetSec;
+    setCurrentMs(Math.round(targetSec * 1000));
+    if (autoPlay) {
+      player.play().catch(() => {});
     }
+  };
+
+  const togglePlay = () => {
+    const player = activePlayer();
+    if (!player) return;
+    if (player.paused) {
+      player.play().catch(() => {});
+    } else {
+      player.pause();
+    }
+  };
+
+  const skipDeltaMs = (deltaMs: number) => {
+    const player = activePlayer();
+    if (!player) return;
+    const nextMs = Math.max(0, Math.round(player.currentTime * 1000) + deltaMs);
+    seekToMs(nextMs, !player.paused);
+  };
+
+  const changeRate = (rate: number) => {
+    setPlaybackRate(rate);
+    const player = activePlayer();
+    if (player) player.playbackRate = rate;
   };
 
   const updateCue = (idx: number, patch: Partial<MediaCue>) => {
     setCues((prev) => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
   };
 
-  const addCue = () => {
-    const lastEnd = cues.length > 0 ? cues[cues.length - 1].time_ms + cues[cues.length - 1].length_ms : 0;
-    setCues([
+  const addCueAtNow = () => {
+    const startMs = currentMs > 0
+      ? currentMs
+      : cues.length > 0
+      ? cues[cues.length - 1].time_ms + cues[cues.length - 1].length_ms
+      : 0;
+    const next = [
       ...cues,
-      { time_ms: lastEnd, length_ms: 3000, text_en: '', text_es: '', needs_review: false, note: '' },
-    ]);
+      { time_ms: startMs, length_ms: 3000, text_en: '', text_es: '', needs_review: false, note: '' },
+    ].sort((a, b) => a.time_ms - b.time_ms);
+    setCues(next);
   };
 
-  return (
-    <div className="grid grid-cols-12 h-[calc(100vh-64px)]">
-      {/* Left list of movies & custom voices */}
-      <div className="col-span-4 border-r border-slate-800 bg-[#0e111a] overflow-y-auto flex flex-col">
-        <div className="p-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-              Cinemáticas y Voces de la Misión
-            </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Genera subtítulos <code className="font-mono">SUB1 (.sub)</code> nativos para NewDark
-            </p>
-          </div>
-          {barkCount > 0 && (
-            <label className="text-[11px] text-slate-300 flex items-center gap-1.5 bg-slate-800/70 px-2 py-1 rounded cursor-pointer">
-              <input
-                type="checkbox"
-                checked={includeBarks}
-                onChange={(e) => setIncludeBarks(e.target.checked)}
-                className="accent-amber-500"
-              />
-              +Barks ({barkCount})
-            </label>
-          )}
-        </div>
+  const filteredMedia = useMemo(() => {
+    return mediaList.filter((m) => {
+      if (kindFilter === 'movie' && m.asset_kind !== 'movie') return false;
+      if (kindFilter === 'audio' && m.asset_kind === 'movie') return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        return (
+          m.rel_path.toLowerCase().includes(q) ||
+          m.sound_id.toLowerCase().includes(q) ||
+          m.speaker_hint.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [mediaList, kindFilter, search]);
 
-        <div className="divide-y divide-slate-800/60 flex-1">
-          {mediaList.map((m) => (
+  const activeCueIndex = useMemo(
+    () => cues.findIndex((c) => currentMs >= c.time_ms && currentMs <= c.time_ms + c.length_ms),
+    [cues, currentMs]
+  );
+
+  const activeCue = activeCueIndex >= 0 ? cues[activeCueIndex] : null;
+
+  return (
+    <div className="grid grid-cols-12 h-[calc(100vh-64px)] overflow-hidden">
+      {/* COLUMN 1: Media List */}
+      <div className="col-span-3 border-r border-slate-800 bg-[#0e111a] flex flex-col overflow-hidden">
+        <div className="p-3 border-b border-slate-800 space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                Cinemáticas &amp; Voces
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                {mediaList.length} archivos • <code className="font-mono">SUB1 (.sub)</code>
+              </p>
+            </div>
             <button
-              key={m.id}
-              onClick={() => selectAsset(m)}
-              className={`w-full text-left px-3.5 py-3 flex items-start justify-between gap-2 cursor-pointer ${
-                selected?.id === m.id ? 'bg-amber-500/12 border-l-2 border-l-amber-400' : 'hover:bg-slate-800/40'
-              }`}
+              onClick={handleRescan}
+              title="Re-escanear carpetas Movies/ y snd/"
+              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  {m.asset_kind === 'movie' ? (
-                    <Film className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                  ) : (
-                    <Volume2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  )}
-                  <span className="text-xs font-mono text-slate-200 truncate">{m.rel_path}</span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  ID NewDark: <code className="text-amber-300/80">{m.sound_id}</code> • {m.speaker_hint}
-                </p>
-              </div>
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded shrink-0 ${
-                  m.transcribed
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                    : 'bg-slate-800 text-slate-400'
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 bg-[#0b0d13] p-1 rounded border border-slate-800 text-[11px]">
+            {(['all', 'movie', 'audio'] as const).map((k) => (
+              <button
+                key={k}
+                onClick={() => setKindFilter(k)}
+                className={`flex-1 py-1 rounded font-medium cursor-pointer ${
+                  kindFilter === k ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {m.transcribed ? `${m.cues.length} subs` : 'Sin subtitular'}
-              </span>
-            </button>
-          ))}
+                {k === 'all' ? 'Todos' : k === 'movie' ? 'Videos' : 'Voces'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar video o audio..."
+                className="w-full bg-[#0b0d13] border border-slate-800 rounded pl-7 pr-2 py-1 text-xs text-slate-200 outline-none"
+              />
+            </div>
+            {barkCount > 0 && (
+              <label className="text-[10px] text-slate-300 flex items-center gap-1 bg-slate-800/70 px-2 py-1 rounded cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={includeBarks}
+                  onChange={(e) => setIncludeBarks(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                +Barks
+              </label>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
+          {filteredMedia.length === 0 ? (
+            <div className="text-xs text-slate-500 text-center p-6">
+              No se encontraron archivos multimedia en este proyecto.
+            </div>
+          ) : (
+            filteredMedia.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => selectAsset(m)}
+                className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer ${
+                  selected?.id === m.id ? 'bg-amber-500/12 border-l-2 border-l-amber-400' : 'hover:bg-slate-800/40'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    {m.asset_kind === 'movie' ? (
+                      <Film className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    )}
+                    <span className="text-xs font-mono text-slate-200 truncate">{m.rel_path}</span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                    {m.sound_id} • {m.speaker_hint}
+                  </p>
+                </div>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                    m.cues.length > 0
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {m.cues.length > 0 ? `${m.cues.length} subs` : '0 subs'}
+                </span>
+              </button>
+            ))
+          )}
         </div>
       </div>
 
-      {/* Right player + Gemini Multimodal Subtitle Editor */}
-      <div className="col-span-8 bg-[#0b0d13] overflow-y-auto p-5">
+      {/* COLUMN 2: Side-by-Side Video/Audio Player + Live Subtitle Preview + Controls */}
+      <div className="col-span-4 border-r border-slate-800 bg-[#0b0d13] p-4 flex flex-col gap-3 overflow-y-auto">
         {!selected ? (
-          <div className="text-sm text-slate-500 text-center mt-20">
-            Seleccioná un video de briefing o diálogo de voz a la izquierda.
+          <div className="text-sm text-slate-500 text-center mt-24">
+            Seleccioná un video o archivo de voz a la izquierda.
           </div>
         ) : (
-          <div className="max-w-4xl mx-auto space-y-4">
-            <div className="bg-[#131824] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-100 font-mono">{selected.rel_path}</h3>
-                <div className="flex items-center gap-2 mt-1.5">
-                  <span className="text-xs text-slate-400">Hablante (Descr):</span>
-                  <input
-                    value={speaker}
-                    onChange={(e) => setSpeaker(e.target.value)}
-                    className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200"
-                  />
-                </div>
+          <>
+            <div className="bg-[#121622] border border-slate-800 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono font-bold text-amber-300 truncate">{selected.rel_path}</span>
+                <span className="text-[10px] font-mono text-slate-400 shrink-0">{selected.sound_id}</span>
               </div>
-
               <div className="flex items-center gap-2">
-                <button
-                  onClick={handleTranscribeWithGemini}
-                  disabled={transcribing}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 cursor-pointer disabled:opacity-50"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  {transcribing
-                    ? 'Escuchando y traduciendo con Gemini...'
-                    : 'Transcribir y Traducir Audio con Gemini'}
-                </button>
-                <button
-                  onClick={handleSaveCues}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-emerald-500 text-slate-950 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  Guardar Subtítulos
-                </button>
+                <span className="text-[11px] text-slate-400 shrink-0">Hablante:</span>
+                <input
+                  value={speaker}
+                  onChange={(e) => setSpeaker(e.target.value)}
+                  className="flex-1 bg-[#090b10] border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 outline-none"
+                />
               </div>
             </div>
 
-            {/* Inline Video or Audio Player */}
-            <div className="bg-[#121622] border border-slate-800 rounded-lg p-4">
+            {/* Video / Audio Player with Live Subtitle Overlay */}
+            <div className="bg-black border border-slate-800 rounded-lg overflow-hidden relative">
               {selected.asset_kind === 'movie' ? (
-                <video
-                  key={selected.id}
-                  ref={videoRef}
-                  controls
-                  src={`/api/projects/${projectId}/media/${selected.id}/stream`}
-                  className="w-full max-h-[300px] rounded bg-black"
-                />
-              ) : (
-                <audio
-                  key={selected.id}
-                  ref={audioRef}
-                  controls
-                  src={`/api/projects/${projectId}/media/${selected.id}/stream`}
-                  className="w-full"
-                />
-              )}
-            </div>
-
-            {/* Cues Timeline Table */}
-            <div className="bg-[#121622] border border-slate-800 rounded-lg p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Líneas de Subtítulo ({cues.length})
-                </h4>
-                <button
-                  onClick={addCue}
-                  className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Agregar línea manual
-                </button>
-              </div>
-
-              {cues.length === 0 ? (
-                <div className="text-xs text-slate-400 py-8 text-center">
-                  Hacé clic en <strong>"Transcribir y Traducir Audio con Gemini"</strong> para escuchar el archivo,
-                  detectar tiempos en milisegundos y traducir al español argentino automáticamente, o agregá líneas a mano.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {cues.map((c, idx) => (
-                    <div
-                      key={idx}
-                      className={`p-3 rounded-md border space-y-2 ${
-                        c.needs_review
-                          ? 'bg-amber-950/15 border-amber-500/40'
-                          : 'bg-[#0b0e16] border-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => seekToMs(c.time_ms)}
-                            title="Escuchar desde este instante"
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-500/20 text-sky-300 text-xs cursor-pointer"
-                          >
-                            <Play className="w-3 h-3" /> {(c.time_ms / 1000).toFixed(1)}s
-                          </button>
-                          <label className="text-[11px] text-slate-400">Inicio (ms):</label>
-                          <input
-                            type="number"
-                            value={c.time_ms}
-                            onChange={(e) => updateCue(idx, { time_ms: Number(e.target.value) })}
-                            className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono"
-                          />
-                          <label className="text-[11px] text-slate-400">Duración (ms):</label>
-                          <input
-                            type="number"
-                            value={c.length_ms}
-                            onChange={(e) => updateCue(idx, { length_ms: Number(e.target.value) })}
-                            className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => updateCue(idx, { needs_review: !c.needs_review })}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer ${
-                              c.needs_review
-                                ? 'bg-amber-500 text-slate-950 font-semibold'
-                                : 'bg-slate-800 text-slate-400'
-                            }`}
-                          >
-                            <Flag className="w-3 h-3" /> A VER
-                          </button>
-                          <button
-                            onClick={() => setCues(cues.filter((_, i) => i !== idx))}
-                            className="text-slate-500 hover:text-rose-400 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        <textarea
-                          value={c.text_en}
-                          onChange={(e) => updateCue(idx, { text_en: e.target.value })}
-                          rows={2}
-                          placeholder="Transcripción inglés..."
-                          className="bg-slate-900/80 border border-slate-800 rounded p-2 text-xs text-slate-300"
-                        />
-                        <textarea
-                          value={c.text_es}
-                          onChange={(e) => updateCue(idx, { text_es: e.target.value })}
-                          rows={2}
-                          placeholder="Subtítulo en español argentino..."
-                          className="bg-slate-900 border border-slate-700 focus:border-amber-500 rounded p-2 text-xs text-emerald-200 outline-none"
-                        />
+                <div className="relative">
+                  <video
+                    key={selected.id}
+                    ref={videoRef}
+                    controls
+                    src={`/api/projects/${projectId}/media/${selected.id}/stream`}
+                    onTimeUpdate={(e) => setCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onLoadedMetadata={(e) => {
+                      e.currentTarget.playbackRate = playbackRate;
+                    }}
+                    onError={() =>
+                      setStreamError(
+                        'No se pudo reproducir el stream de video. Revisá los Logs para ver el detalle de ffmpeg.'
+                      )
+                    }
+                    className="w-full max-h-[320px] bg-black"
+                  />
+                  {activeCue && (activeCue.text_es || activeCue.text_en) && (
+                    <div className="pointer-events-none absolute left-3 right-3 bottom-11 flex justify-center">
+                      <div className="bg-black/80 backdrop-blur-sm border border-amber-500/30 rounded px-3 py-1.5 text-center max-w-full shadow-lg">
+                        <p className="text-xs sm:text-sm font-medium text-amber-100 whitespace-pre-wrap">
+                          {activeCue.text_es || activeCue.text_en}
+                        </p>
                       </div>
                     </div>
-                  ))}
+                  )}
+                </div>
+              ) : (
+                <div className="p-4 bg-[#121622] space-y-3">
+                  <audio
+                    key={selected.id}
+                    ref={audioRef}
+                    controls
+                    src={`/api/projects/${projectId}/media/${selected.id}/stream`}
+                    onTimeUpdate={(e) => setCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onError={() => setStreamError('No se pudo cargar el audio.')}
+                    className="w-full"
+                  />
+                  <div className="min-h-[48px] rounded bg-black/70 border border-slate-800 px-3 py-2 flex items-center justify-center text-center">
+                    <span className="text-xs text-amber-200">
+                      {activeCue ? activeCue.text_es || activeCue.text_en : 'Sin subtítulo en este instante...'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {streamError && (
+                <div className="p-2.5 bg-rose-950/70 border-t border-rose-500/40 text-xs text-rose-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{streamError}</span>
                 </div>
               )}
             </div>
-          </div>
+
+            {/* Transport + Live Insert Controls */}
+            <div className="bg-[#121622] border border-slate-800 rounded-lg p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => skipDeltaMs(-2000)}
+                    title="Retroceder 2s"
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" /> 2s
+                  </button>
+                  <button
+                    onClick={togglePlay}
+                    className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer inline-flex items-center gap-1"
+                  >
+                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    {isPlaying ? 'Pausar' : 'Play'}
+                  </button>
+                  <button
+                    onClick={() => skipDeltaMs(2000)}
+                    title="Adelantar 2s"
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    2s <RotateCw className="w-3 h-3" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-mono text-amber-300 bg-[#090b10] border border-slate-700 rounded px-2 py-1">
+                    {formatTimecode(currentMs)}
+                  </span>
+                  <button
+                    onClick={() => changeRate(playbackRate === 1 ? 0.75 : 1)}
+                    title="Velocidad de reproducción"
+                    className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer border ${
+                      playbackRate !== 1
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    {playbackRate}x
+                  </button>
+                </div>
+              </div>
+
+              <button
+                onClick={addCueAtNow}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Insertar subtítulo en {formatTimecode(currentMs)}
+              </button>
+            </div>
+
+            {/* AI & Save Actions */}
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                onClick={handleTranscribeWithGemini}
+                disabled={transcribing}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="w-4 h-4" />
+                {transcribing ? 'Transcribiendo y traduciendo...' : 'Transcribir y Traducir Audio con Gemini'}
+              </button>
+              <button
+                onClick={handleSaveCues}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
+              >
+                <Save className="w-4 h-4" /> Guardar Subtítulos ({cues.length})
+              </button>
+            </div>
+          </>
         )}
+      </div>
+
+      {/* COLUMN 3: Side-by-Side Subtitle Cues Editor */}
+      <div className="col-span-5 bg-[#0e111a] flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+              Editor de Subtítulos ({cues.length})
+            </h4>
+            <p className="text-[11px] text-slate-400">
+              Hacé clic en el tiempo para saltar en el video, o usá <strong>Inicio / Fin = ahora</strong> para sincronizar.
+            </p>
+          </div>
+          {selected && (
+            <button
+              onClick={addCueAtNow}
+              className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" /> Nueva línea
+            </button>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+          {!selected ? null : cues.length === 0 ? (
+            <div className="text-xs text-slate-400 py-14 text-center max-w-sm mx-auto space-y-2">
+              <p>Este archivo todavía no tiene líneas de subtítulo.</p>
+              <p className="text-slate-500">
+                Podés usar <strong>Transcribir y Traducir Audio con Gemini</strong> a la izquierda, o darle Play al video
+                e ir tocando <strong>Insertar subtítulo</strong>.
+              </p>
+            </div>
+          ) : (
+            cues.map((c, idx) => {
+              const isActive = idx === activeCueIndex;
+              const endMs = c.time_ms + c.length_ms;
+              return (
+                <div
+                  key={idx}
+                  className={`p-3 rounded-lg border space-y-2 transition ${
+                    isActive
+                      ? 'bg-amber-500/12 border-amber-400 shadow-md'
+                      : c.needs_review
+                      ? 'bg-amber-950/15 border-amber-500/40'
+                      : 'bg-[#121622] border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        onClick={() => seekToMs(c.time_ms)}
+                        title="Saltar y reproducir desde este subtítulo"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-xs font-mono cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" /> {formatTimecode(c.time_ms)} → {formatTimecode(endMs)}
+                      </button>
+                      <button
+                        onClick={() => updateCue(idx, { time_ms: currentMs })}
+                        title="Fijar inicio al tiempo actual del video"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                      >
+                        Inicio=ahora
+                      </button>
+                      <button
+                        onClick={() =>
+                          updateCue(idx, {
+                            length_ms: Math.max(400, currentMs - c.time_ms),
+                          })
+                        }
+                        title="Ajustar duración hasta el tiempo actual del video"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                      >
+                        Fin=ahora
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => updateCue(idx, { needs_review: !c.needs_review })}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] cursor-pointer ${
+                          c.needs_review
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        <Flag className="w-2.5 h-2.5" /> A VER
+                      </button>
+                      <button
+                        onClick={() => setCues(cues.filter((_, i) => i !== idx))}
+                        className="text-slate-500 hover:text-rose-400 p-0.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Fine ms timing row */}
+                  <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                    <span>Inicio (ms):</span>
+                    <input
+                      type="number"
+                      step={100}
+                      value={c.time_ms}
+                      onChange={(e) => updateCue(idx, { time_ms: Math.max(0, Number(e.target.value)) })}
+                      className="w-20 bg-[#090b10] border border-slate-700 rounded px-1.5 py-0.5 text-xs font-mono text-slate-200"
+                    />
+                    <span>Duración (ms):</span>
+                    <input
+                      type="number"
+                      step={100}
+                      value={c.length_ms}
+                      onChange={(e) => updateCue(idx, { length_ms: Math.max(200, Number(e.target.value)) })}
+                      className="w-20 bg-[#090b10] border border-slate-700 rounded px-1.5 py-0.5 text-xs font-mono text-slate-200"
+                    />
+                  </div>
+
+                  <textarea
+                    value={c.text_es}
+                    onChange={(e) => updateCue(idx, { text_es: e.target.value })}
+                    rows={2}
+                    placeholder="Subtítulo en español..."
+                    className="w-full bg-[#090b10] border border-slate-700 focus:border-amber-400 rounded p-2 text-xs text-emerald-200 outline-none leading-relaxed"
+                  />
+
+                  <input
+                    value={c.text_en}
+                    onChange={(e) => updateCue(idx, { text_en: e.target.value })}
+                    placeholder="Texto original en inglés (opcional)..."
+                    className="w-full bg-[#090b10]/70 border border-slate-800 rounded px-2 py-1 text-[11px] text-slate-400 outline-none"
+                  />
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     </div>
   );

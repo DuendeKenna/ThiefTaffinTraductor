@@ -48,6 +48,8 @@ def main() -> None:
         str(ROOT / "backend"),
         "--add-data",
         add_data_arg,
+        "--collect-all",
+        "imageio_ffmpeg",
         "--hidden-import",
         "uvicorn.logging",
         "--hidden-import",

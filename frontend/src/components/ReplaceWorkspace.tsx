@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Check, Plus, Replace, Search, Trash2, Zap } from 'lucide-react';
 import { api } from '../api';
 import type { ReplacementRule } from '../types';
-import { applyReplacementRulesClient } from '../utils/replacements';
 
 interface Props {
   projectId: number | null;
@@ -35,10 +34,6 @@ export const ReplaceWorkspace: React.FC<Props> = ({
   const [notes, setNotes] = useState('');
   const [search, setSearch] = useState('');
   const [applyingAll, setApplyingAll] = useState(false);
-  const [sandboxCategory, setSandboxCategory] = useState('goals');
-  const [sandboxText, setSandboxText] = useState(
-    'Ya que andás por acá, llevate lo que puedas. Conseguí 2700 de botín.\nEl coste de esta poción es 125.'
-  );
 
   // When arriving from clicking a highlighted dictionary word in EditorWorkspace
   useEffect(() => {
@@ -168,8 +163,6 @@ export const ReplaceWorkspace: React.FC<Props> = ({
       (r.notes || '').toLowerCase().includes(q)
     );
   });
-
-  const sandboxOutput = applyReplacementRulesClient(sandboxText, rules, sandboxCategory);
 
   return (
     <div className="grid grid-cols-12 h-[calc(100vh-64px)]">
@@ -418,33 +411,6 @@ export const ReplaceWorkspace: React.FC<Props> = ({
             {editingId ? 'Guardar cambios en la regla' : 'Agregar al Diccionario de Reemplazos'}
           </button>
         </form>
-
-        {/* Live Tuning Sandbox */}
-        <div className="bg-[#121622] border border-slate-800 rounded-xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Probador en vivo del diccionario
-            </h4>
-            <select
-              value={sandboxCategory}
-              onChange={(e) => setSandboxCategory(e.target.value)}
-              className="bg-[#090b10] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-300"
-            >
-              <option value="goals">Simular: Objetivos (goals)</option>
-              <option value="books">Simular: Libros</option>
-              <option value="objects">Simular: Objetos</option>
-            </select>
-          </div>
-          <textarea
-            value={sandboxText}
-            onChange={(e) => setSandboxText(e.target.value)}
-            rows={3}
-            className="w-full bg-[#090b10] border border-slate-800 rounded p-2.5 text-xs text-slate-300 outline-none"
-          />
-          <div className="bg-[#090b10] border border-teal-500/30 rounded p-3 text-xs text-teal-200 whitespace-pre-wrap">
-            {sandboxOutput}
-          </div>
-        </div>
       </div>
     </div>
   );

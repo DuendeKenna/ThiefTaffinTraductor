@@ -25,8 +25,9 @@ import subprocess
 import zipfile
 from typing import Any
 
-from .codec import TargetKind, validate_segment_gameplay
+from .codec import TargetKind, decode_thief_bytes, validate_segment_gameplay
 from .corpus import _norm_ws, _read_crf_str_map, build_exact_base_lookup, ensure_corpus_indexed
+from .logger import log_error
 from .db import (
     DATA_DIR,
     EXPORTS_DIR,
@@ -73,18 +74,38 @@ def _slugify(name: str) -> str:
     return s[:80] or "fm"
 
 
-def get_tool_paths(mxpack_path: str) -> tuple[pathlib.Path | None, pathlib.Path | None]:
-    """Locate 7z and ffmpeg: prefer AngelLoader bundled binaries on Windows, fallback to system PATH (Linux/macOS/Windows)."""
-    mxp = pathlib.Path(mxpack_path)
-    seven_z = mxp / "AngelLoader" / "7z64" / "7z.exe"
-    ffmpeg = mxp / "AngelLoader" / "ffmpeg" / "ffmpeg.exe"
-
-    if not seven_z.exists():
+def get_tool_paths(
+    mxpack_path: str, need_video: bool = False
+) -> tuple[pathlib.Path | None, pathlib.Path | None]:
+    """
+    Locate 7z and ffmpeg:
+    - For 7z: prefer AngelLoader's 7z.exe on Windows, fallback to system PATH.
+    - For ffmpeg: AngelLoader's bundled ffmpeg.exe is audio-only, so when `need_video=True`
+      (or anytime available), prefer system PATH or `imageio-ffmpeg` (which supports Indeo/AVI -> MP4).
+    """
+    mxp = pathlib.Path(mxpack_path) if mxpack_path else pathlib.Path("")
+    seven_z = (mxp / "AngelLoader" / "7z64" / "7z.exe") if mxpack_path else None
+    if not seven_z or not seven_z.exists():
         sys_7z = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
-        seven_z = pathlib.Path(sys_7z) if sys_7z else None  # type: ignore[assignment]
-    if not ffmpeg.exists():
-        sys_ff = shutil.which("ffmpeg")
-        ffmpeg = pathlib.Path(sys_ff) if sys_ff else None  # type: ignore[assignment]
+        seven_z = pathlib.Path(sys_7z) if sys_7z else None
+
+    ffmpeg: pathlib.Path | None = None
+    sys_ff = shutil.which("ffmpeg")
+    if sys_ff:
+        ffmpeg = pathlib.Path(sys_ff)
+    if not ffmpeg or not ffmpeg.exists():
+        try:
+            import imageio_ffmpeg  # type: ignore
+
+            iff = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe())
+            if iff.exists():
+                ffmpeg = iff
+        except Exception:
+            pass
+    if (not ffmpeg or not ffmpeg.exists()) and not need_video and mxpack_path:
+        al_ff = mxp / "AngelLoader" / "ffmpeg" / "ffmpeg.exe"
+        if al_ff.exists():
+            ffmpeg = al_ff
 
     return (
         seven_z if (seven_z and seven_z.exists()) else None,
@@ -582,6 +603,112 @@ def import_or_refresh_fm(
         conn.close()
 
 
+def _parse_srt_cues(raw: bytes, source_hint: str = "") -> list[dict[str, Any]]:
+    """Parse `.srt` subtitle file (including Thief-MXP-ES legacy encoding) into cue dicts."""
+    text, _ = decode_thief_bytes(raw, source_hint=source_hint)
+    blocks = re.split(r"\r?\n\s*\r?\n", text.strip())
+    out: list[dict[str, Any]] = []
+
+    def _to_ms(ts: str) -> int:
+        m = re.match(r"(\d+):(\d+):(\d+)[,.](\d+)", ts.strip())
+        if not m:
+            return 0
+        h, mn, s, ms = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4).ljust(3, "0")[:3])
+        return ((h * 3600 + mn * 60 + s) * 1000) + ms
+
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), -1)
+        if ts_idx < 0:
+            continue
+        parts = lines[ts_idx].split("-->")
+        if len(parts) != 2:
+            continue
+        start_ms = _to_ms(parts[0])
+        end_ms = _to_ms(parts[1])
+        length_ms = max(500, end_ms - start_ms)
+        cue_text = "\n".join(lines[ts_idx + 1 :]).strip()
+        if cue_text:
+            out.append({"time_ms": start_ms, "length_ms": length_ms, "text": cue_text})
+    return out
+
+
+def _load_existing_movie_cues(fm_dir: pathlib.Path, movie_stem: str) -> list[dict[str, Any]]:
+    """Pre-load existing `.sub` or `.srt` subtitles for a cutscene (`B01.avi` -> `B01.sub` / `B01.srt`)."""
+    subs_dir = fm_dir / "subtitles"
+    if not subs_dir.exists():
+        return []
+
+    def _find_lines(lang_sub: str) -> list[dict[str, Any]]:
+        ldir = subs_dir / lang_sub
+        if not ldir.exists():
+            return []
+        target_stem = movie_stem.lower()
+        for ext, is_sub in ((".sub", True), (".srt", False)):
+            for p in ldir.iterdir():
+                if p.is_file() and p.stem.lower() == target_stem and p.suffix.lower() == ext:
+                    raw = p.read_bytes()
+                    if is_sub:
+                        ps = parse_sub_bytes(raw, source_hint=lang_sub)
+                        return [
+                            {"time_ms": ln.time_ms, "length_ms": ln.length_ms, "text": ln.text}
+                            for ln in ps.lines
+                        ]
+                    return _parse_srt_cues(raw, source_hint=lang_sub)
+        return []
+
+    sp_lines = _find_lines("spanish")
+    en_lines = _find_lines("english")
+
+    # Note: in Thief 1 MXPack, subtitles/english/B01.sub sometimes holds Spanish!
+    if not sp_lines and en_lines:
+        # Check if `subtitles/english/` looks Spanish (common in T1 MXPack)
+        eng_file = next(
+            (p for p in (subs_dir / "english").iterdir() if p.is_file() and p.stem.lower() == movie_stem.lower()),
+            None,
+        )
+        if eng_file:
+            _, enc = decode_thief_bytes(eng_file.read_bytes(), source_hint="english")
+            if enc == "thief-mxp-es":
+                sp_lines = en_lines
+                en_lines = []
+
+    if not sp_lines and not en_lines:
+        return []
+
+    cues: list[dict[str, Any]] = []
+    if sp_lines:
+        for i, sp in enumerate(sp_lines):
+            en_text = ""
+            if i < len(en_lines) and abs(en_lines[i]["time_ms"] - sp["time_ms"]) <= 4000:
+                en_text = en_lines[i]["text"]
+            cues.append(
+                {
+                    "time_ms": sp["time_ms"],
+                    "length_ms": sp["length_ms"],
+                    "text_en": en_text,
+                    "text_es": sp["text"],
+                    "needs_review": False,
+                    "note": "",
+                }
+            )
+    else:
+        for en in en_lines:
+            cues.append(
+                {
+                    "time_ms": en["time_ms"],
+                    "length_ms": en["length_ms"],
+                    "text_en": en["text"],
+                    "text_es": "",
+                    "needs_review": False,
+                    "note": "",
+                }
+            )
+    return cues
+
+
 def _scan_media_assets(conn, project_id: int, fm_dir: pathlib.Path, now: str) -> None:
     """Register Movies (briefings/cutscenes) and custom speech audio files in `snd/`."""
     # 1. Movies (deduplicate case-insensitive paths on Windows)
@@ -596,13 +723,23 @@ def _scan_media_assets(conn, project_id: int, fm_dir: pathlib.Path, now: str) ->
             for mf in sorted(mdir.iterdir()):
                 if mf.is_file() and mf.suffix.lower() in (".avi", ".mp4", ".wmv", ".mpg", ".mkv"):
                     rel = mf.relative_to(fm_dir).as_posix()
+                    existing_cues = _load_existing_movie_cues(fm_dir, mf.stem)
+                    cues_json = json.dumps(existing_cues, ensure_ascii=False) if existing_cues else "[]"
+                    has_cues = 1 if existing_cues else 0
+                    status = "approved" if existing_cues else "pending"
                     conn.execute(
                         """
-                        INSERT INTO media_assets(project_id, asset_kind, rel_path, sound_id, speaker_hint, updated_at)
-                        VALUES (?, 'movie', ?, ?, 'Briefing / Cinemática', ?)
-                        ON CONFLICT(project_id, rel_path) DO NOTHING
+                        INSERT INTO media_assets(
+                            project_id, asset_kind, rel_path, sound_id, speaker_hint,
+                            transcribed, cues_json, status, updated_at
+                        )
+                        VALUES (?, 'movie', ?, ?, 'Briefing / Cinemática', ?, ?, ?, ?)
+                        ON CONFLICT(project_id, rel_path) DO UPDATE SET
+                            transcribed=CASE WHEN media_assets.transcribed = 0 AND excluded.transcribed = 1 THEN 1 ELSE media_assets.transcribed END,
+                            cues_json=CASE WHEN media_assets.cues_json = '[]' AND excluded.cues_json != '[]' THEN excluded.cues_json ELSE media_assets.cues_json END,
+                            status=CASE WHEN media_assets.status = 'pending' AND excluded.status != 'pending' THEN excluded.status ELSE media_assets.status END
                         """,
-                        (project_id, rel, f"movie/{mf.stem.lower()}", now),
+                        (project_id, rel, f"movie/{mf.stem.lower()}", has_cues, cues_json, status, now),
                     )
 
     # 2. Custom Speech in snd/
@@ -769,28 +906,140 @@ def import_base_game(game: str = "T2") -> dict[str, Any]:
 
         else:
             # Thief 1 / Gold: English in RES/*.crf + tgpatch/*.crf + subtitles/english/*.sub
+            en_strings = _read_crf_str_map(gdir / "RES" / "strings.crf")
+            en_strings.update(_read_crf_str_map(gdir / "tgpatch" / "strings.crf"))
+            en_intr = _read_crf_str_map(gdir / "RES" / "intrface.crf")
+            en_intr.update(_read_crf_str_map(gdir / "tgpatch" / "intrface.crf"))
             en_books = _read_crf_str_map(gdir / "RES" / "books.crf")
             en_books.update(_read_crf_str_map(gdir / "tgpatch" / "books.crf"))
 
-            # 1. T1 Books (`books/english/*.STR` holds Spanish in MXPack-Thief)
-            t1_books = gdir / "books" / "english"
-            if t1_books.exists():
-                for sp_file in sorted(t1_books.glob("*.STR")):
+            # 1. T1 Strings (`strings/english/*.str` & `strings/spanish/*.str` or fallback RES/strings.crf)
+            str_candidates: list[pathlib.Path] = []
+            for lang_folder in ("spanish", "english"):
+                cand_dir = gdir / "strings" / lang_folder
+                if cand_dir.exists():
+                    found = [
+                        p
+                        for p in sorted(cand_dir.iterdir(), key=lambda x: x.name.lower())
+                        if p.is_file() and p.suffix.lower() == ".str"
+                    ]
+                    if found:
+                        str_candidates = found
+                        break
+            if str_candidates:
+                for sp_file in str_candidates:
+                    fid = sp_file.name.lower()
+                    if fid in ("missflag.str", "playcmd.str"):
+                        continue
+                    rel = sp_file.relative_to(gdir).as_posix()
+                    cat = "titles" if fid == "titles.str" else "objects"
+                    parsed_es = parse_str_bytes(_read_base_game_ref_bytes(gdir, rel), filename=sp_file.name)
+                    for idx, e in enumerate(parsed_es.entries):
+                        if not e.translatable:
+                            continue
+                        en_val = en_strings.get((fid, e.key.lower()), "") or e.value
+                        ref_val = e.value if (parsed_es.detected_encoding == "thief-mxp-es" or e.value != en_val) else ""
+                        rows_to_upsert.append(
+                            (project_id, cat, rel, idx, e.key, en_val, ref_val, infer_register_hint(cat, rel, en_val), now)
+                        )
+            elif en_strings:
+                by_fid: dict[str, list[tuple[str, str]]] = {}
+                for (fid, k_low), val in sorted(en_strings.items()):
+                    if fid in ("missflag.str", "playcmd.str") or "/" in fid:
+                        continue
+                    by_fid.setdefault(fid, []).append((k_low, val))
+                for fid, items in by_fid.items():
+                    rel = f"strings/english/{fid}"
+                    cat = "titles" if fid == "titles.str" else "objects"
+                    for idx, (k_low, en_val) in enumerate(items):
+                        rows_to_upsert.append(
+                            (project_id, cat, rel, idx, k_low, en_val, "", infer_register_hint(cat, rel, en_val), now)
+                        )
+
+            # 2. T1 Mission Goals (`intrface/miss*/spanish|english/goals.str` or fallback RES/intrface.crf)
+            goal_files: list[pathlib.Path] = []
+            if (gdir / "intrface").exists():
+                for p in sorted((gdir / "intrface").rglob("*"), key=lambda x: x.as_posix().lower()):
+                    if not p.is_file() or p.suffix.lower() != ".str":
+                        continue
+                    parts_low = [pt.lower() for pt in p.relative_to(gdir / "intrface").parts]
+                    if len(parts_low) >= 3 and parts_low[0].startswith("miss") and parts_low[-1] == "goals.str":
+                        goal_files.append(p)
+                # Prefer spanish over english if both exist for same mission
+                by_miss_goal: dict[str, pathlib.Path] = {}
+                for gp in goal_files:
+                    parts_low = [pt.lower() for pt in gp.relative_to(gdir / "intrface").parts]
+                    mkey = parts_low[0]
+                    if mkey not in by_miss_goal or "spanish" in parts_low:
+                        by_miss_goal[mkey] = gp
+                goal_files = [by_miss_goal[k] for k in sorted(by_miss_goal.keys())]
+
+            if goal_files:
+                for sp_goal in goal_files:
+                    rel = sp_goal.relative_to(gdir).as_posix()
+                    miss_name = sp_goal.relative_to(gdir / "intrface").parts[0].lower()
+                    fid = f"{miss_name}/goals.str"
+                    parsed_es = parse_str_bytes(_read_base_game_ref_bytes(gdir, rel), filename=sp_goal.name)
+                    for idx, e in enumerate(parsed_es.entries):
+                        if not e.translatable:
+                            continue
+                        en_val = en_intr.get((fid, e.key.lower()), "") or e.value
+                        ref_val = e.value if (parsed_es.detected_encoding == "thief-mxp-es" or e.value != en_val) else ""
+                        rows_to_upsert.append(
+                            (project_id, "goals", rel, idx, e.key, en_val, ref_val, infer_register_hint("goals", rel, en_val), now)
+                        )
+            elif en_intr:
+                by_gfid: dict[str, list[tuple[str, str]]] = {}
+                for (fid, k_low), val in sorted(en_intr.items()):
+                    if fid.endswith("/goals.str"):
+                        by_gfid.setdefault(fid, []).append((k_low, val))
+                for fid, items in by_gfid.items():
+                    miss_name = fid.split("/", 1)[0]
+                    rel = f"intrface/{miss_name}/english/goals.str"
+                    for idx, (k_low, en_val) in enumerate(items):
+                        rows_to_upsert.append(
+                            (project_id, "goals", rel, idx, k_low, en_val, "", infer_register_hint("goals", rel, en_val), now)
+                        )
+
+            # 3. T1 Books (`books/spanish|english/*.STR` or fallback RES/books.crf)
+            book_files: list[pathlib.Path] = []
+            for lang_folder in ("spanish", "english"):
+                bdir = gdir / "books" / lang_folder
+                if bdir.exists():
+                    found_b = [
+                        p
+                        for p in sorted(bdir.iterdir(), key=lambda x: x.name.lower())
+                        if p.is_file() and p.suffix.lower() == ".str"
+                    ]
+                    if found_b:
+                        book_files = found_b
+                        break
+            if book_files:
+                for sp_file in book_files:
                     rel = sp_file.relative_to(gdir).as_posix()
                     fid = sp_file.name.lower()
                     raw = _read_base_game_ref_bytes(gdir, rel)
                     parsed_es = parse_str_bytes(raw, filename=sp_file.name)
-                    if parsed_es.detected_encoding != "thief-mxp-es":
-                        continue
                     for idx, e in enumerate(parsed_es.entries):
                         if not e.translatable:
                             continue
                         en_val = en_books.get((fid, e.key.lower()), "") or e.value
+                        ref_val = e.value if (parsed_es.detected_encoding == "thief-mxp-es" or e.value != en_val) else ""
                         rows_to_upsert.append(
-                            (project_id, "books", rel, idx, e.key, en_val, e.value, infer_register_hint("books", rel, en_val), now)
+                            (project_id, "books", rel, idx, e.key, en_val, ref_val, infer_register_hint("books", rel, en_val), now)
+                        )
+            elif en_books:
+                by_bfid: dict[str, list[tuple[str, str]]] = {}
+                for (fid, k_low), val in sorted(en_books.items()):
+                    by_bfid.setdefault(fid, []).append((k_low, val))
+                for fid, items in by_bfid.items():
+                    rel = f"books/english/{fid}"
+                    for idx, (k_low, en_val) in enumerate(items):
+                        rows_to_upsert.append(
+                            (project_id, "books", rel, idx, k_low, en_val, "", infer_register_hint("books", rel, en_val), now)
                         )
 
-            # 2. T1 Subtitles (`subtitles/english/*.sub` <-> `subtitles/spanish/*.sub`)
+            # 4. T1 Subtitles (`subtitles/english/*.sub` <-> `subtitles/spanish/*.sub`)
             en_sub_map: dict[str, str] = {}
             if (gdir / "subtitles" / "english").exists():
                 for sf in (gdir / "subtitles" / "english").glob("*.sub"):
@@ -824,6 +1073,8 @@ def import_base_game(game: str = "T2") -> dict[str, Any]:
             """,
             rows_to_upsert,
         )
+        # Discover cutscenes (`Movies/*.avi`) & custom voices (`snd/**`) for Base Games too!
+        _scan_media_assets(conn, project_id, gdir, now)
         conn.commit()
         return get_project_summary(project_id, conn=conn)
     finally:
@@ -987,33 +1238,42 @@ def prepare_playable_media(project_id: int, media_id: int) -> tuple[pathlib.Path
 
         # Transcode .avi / .wmv / .mpg -> cached H.264/AAC .mp4 for instant browser playback!
         settings = get_settings(conn)
-        _, ffmpeg = get_tool_paths(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
+        _, ffmpeg = get_tool_paths(settings.get("mxpack_path", ""), need_video=True)
         if not ffmpeg:
-            return src, "application/octet-stream"
+            raise RuntimeError(
+                "No se encontró ffmpeg con soporte de video (instalá imageio-ffmpeg o ffmpeg en el sistema)."
+            )
 
         cached_mp4 = MEDIA_CACHE_DIR / f"proj{project_id}_media{media_id}_{src.stem}.mp4"
         if not cached_mp4.exists() or cached_mp4.stat().st_size == 0:
-            subprocess.run(
-                [
-                    str(ffmpeg),
-                    "-y",
-                    "-i",
-                    str(src),
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "128k",
-                    str(cached_mp4),
-                ],
-                check=True,
-                capture_output=True,
-            )
+            try:
+                subprocess.run(
+                    [
+                        str(ffmpeg),
+                        "-y",
+                        "-i",
+                        str(src),
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        "-movflags",
+                        "+faststart",
+                        str(cached_mp4),
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+            except subprocess.CalledProcessError as exc:
+                err_txt = (exc.stderr or b"").decode("utf-8", errors="replace")[-600:]
+                log_error("prepare_playable_media", exc, {"src": str(src), "ffmpeg": str(ffmpeg), "stderr": err_txt})
+                raise RuntimeError(f"Error al convertir video {src.name} a MP4: {err_txt}") from exc
         return cached_mp4, "video/mp4"
     finally:
         conn.close()
@@ -1036,9 +1296,12 @@ def extract_audio_for_gemini(project_id: int, media_id: int) -> tuple[pathlib.Pa
             return src, mime
 
         settings = get_settings(conn)
-        _, ffmpeg = get_tool_paths(settings.get("mxpack_path", r"C:\MXP.dev\MXPack-Thief"))
+        _, ffmpeg = get_tool_paths(
+            settings.get("mxpack_path", ""),
+            need_video=(ext not in (".wav", ".ogg", ".mp3")),
+        )
         if not ffmpeg:
-            raise RuntimeError("No se encontró ffmpeg.exe en AngelLoader para extraer el audio del video.")
+            raise RuntimeError("No se encontró ffmpeg para extraer el audio del video.")
 
         cached_mp3 = MEDIA_CACHE_DIR / f"proj{project_id}_media{media_id}_gemini.mp3"
         if not cached_mp3.exists() or cached_mp3.stat().st_size == 0:

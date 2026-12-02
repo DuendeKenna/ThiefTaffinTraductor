@@ -35,6 +35,7 @@ from .db import (
     utc_now_iso,
 )
 from .fm_manager import (
+    _scan_media_assets,
     discover_available_fms,
     discover_base_games,
     export_project_to_fm,
@@ -643,6 +644,19 @@ def api_clear_logs():
 def api_list_media(project_id: int, include_barks: bool = False):
     conn = get_conn()
     try:
+        proj = conn.execute("SELECT id, fm_path FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+
+        total_existing = conn.execute(
+            "SELECT COUNT(*) FROM media_assets WHERE project_id = ?", (project_id,)
+        ).fetchone()[0]
+        if total_existing == 0 and proj["fm_path"]:
+            fm_dir = pathlib.Path(proj["fm_path"])
+            if fm_dir.exists():
+                _scan_media_assets(conn, project_id, fm_dir, utc_now_iso())
+                conn.commit()
+
         sql = "SELECT * FROM media_assets WHERE project_id = ?"
         if not include_barks:
             sql += " AND asset_kind != 'bark_bank'"
@@ -658,6 +672,23 @@ def api_list_media(project_id: int, include_barks: bool = False):
             (project_id,),
         ).fetchone()[0]
         return {"media": out, "bark_bank_count": bark_total}
+    finally:
+        conn.close()
+
+
+@app.post("/api/projects/{project_id}/media/rescan")
+def api_rescan_media(project_id: int):
+    conn = get_conn()
+    try:
+        proj = conn.execute("SELECT id, fm_path FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj or not proj["fm_path"]:
+            raise HTTPException(status_code=404, detail="Proyecto no encontrado")
+        fm_dir = pathlib.Path(proj["fm_path"])
+        if not fm_dir.exists():
+            raise HTTPException(status_code=404, detail=f"No existe la carpeta: {fm_dir}")
+        _scan_media_assets(conn, project_id, fm_dir, utc_now_iso())
+        conn.commit()
+        return {"ok": True}
     finally:
         conn.close()
 

@@ -16,7 +16,7 @@ import shutil
 from typing import Any
 
 from .codec import TargetKind
-from .db import DATA_DIR, get_conn, get_settings, resolve_game_dir, utc_now_iso
+from .db import DATA_DIR, ROOT_DIR, get_conn, get_settings, resolve_game_dir, utc_now_iso
 from .fm_manager import (
     _localized_spanish_rel_path,
     _read_base_game_ref_bytes,
@@ -44,14 +44,19 @@ def _game_dir(game: str) -> pathlib.Path:
 
 
 def _prefs_path() -> pathlib.Path:
-    """Store `tradu_prefs.json` inside Thief 1 if present, else Thief 2 (matching `camera_presets.json`, keeping root clean)."""
+    """Store `tradu_prefs.json` in `ArgenTafferTweaks\\tradu_prefs.json` (fallback to T1/T2 or DATA_DIR)."""
     settings = get_settings()
     t1 = resolve_game_dir("T1", settings)
     t2 = resolve_game_dir("T2", settings)
-    if t1 and t1.exists():
-        return t1 / PREFS_FILENAME
-    if t2 and t2.exists():
-        return t2 / PREFS_FILENAME
+    base_game = t1 if (t1 and t1.exists()) else (t2 if (t2 and t2.exists()) else None)
+    if base_game:
+        tweaks_dir = base_game.parent / "ArgenTafferTweaks"
+        if tweaks_dir.exists() or (ROOT_DIR.parent.name.lower() == "argentaffertweaks"):
+            tweaks_dir.mkdir(parents=True, exist_ok=True)
+            return tweaks_dir / PREFS_FILENAME
+        return base_game / PREFS_FILENAME
+    if ROOT_DIR.parent.name.lower() == "argentaffertweaks":
+        return ROOT_DIR.parent / PREFS_FILENAME
     return DATA_DIR / PREFS_FILENAME
 
 

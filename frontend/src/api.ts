@@ -177,6 +177,9 @@ export const api = {
       `/api/projects/${projectId}/media?include_barks=${includeBarks}`
     ),
 
+  rescanMedia: (projectId: number) =>
+    requestJson<{ ok: boolean }>(`/api/projects/${projectId}/media/rescan`, { method: 'POST' }),
+
   transcribeMedia: (projectId: number, mediaId: number) =>
     requestJson<{ ok: boolean; media: MediaAsset }>(
       `/api/projects/${projectId}/media/${mediaId}/transcribe`,
