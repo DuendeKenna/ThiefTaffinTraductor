@@ -12,7 +12,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -58,6 +58,7 @@ from .gemini_service import (
 from .local_dict import resolve_simple_segments_locally
 from .logger import ERROR_LOG_PATH, clear_error_log, log_error, read_error_log
 from .mod_manager import (
+    auto_sync_project_mod,
     export_project_as_mod,
     list_translation_mods,
     set_active_translation_mods,
@@ -115,6 +116,7 @@ app.add_middleware(
 
 class SettingsUpdateReq(BaseModel):
     mxpack_path: str | None = None
+    angelloader_dir: str | None = None
     thief1_dir: str | None = None
     thief2_dir: str | None = None
     t1_fms_dir: str | None = None
@@ -404,7 +406,7 @@ def api_list_segments(
 
 
 @app.put("/api/segments/{segment_id}")
-def api_update_segment(segment_id: int, req: UpdateSegmentReq):
+def api_update_segment(segment_id: int, req: UpdateSegmentReq, background_tasks: BackgroundTasks):
     conn = get_conn()
     try:
         row = conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone()
@@ -490,6 +492,7 @@ def api_update_segment(segment_id: int, req: UpdateSegmentReq):
             )
 
         conn.commit()
+        background_tasks.add_task(auto_sync_project_mod, row["project_id"])
         updated = dict(conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone())
         updated["review_flags"] = json.loads(updated.pop("review_flags_json") or "[]")
         updated["template_numbers"] = json.loads(updated.pop("template_numbers_json") or "[]")
@@ -595,6 +598,7 @@ def api_propagate_term(project_id: int, req: PropagateTermReq):
 def api_resolve_local(project_id: int, category: str = ""):
     try:
         res = resolve_simple_segments_locally(project_id=project_id, category=category, only_pending=True)
+        auto_sync_project_mod(project_id)
         return {"ok": True, **res, "project": get_project_summary(project_id)}
     except Exception as exc:
         log_error("api_resolve_local", exc, {"project_id": project_id, "category": category})
@@ -619,6 +623,7 @@ def api_translate_project(project_id: int, req: TranslateReq):
             only_pending=req.only_pending,
             max_segments=req.max_segments,
         )
+        auto_sync_project_mod(project_id)
         return {
             "ok": True,
             "local_resolved": local_resolved,
@@ -767,6 +772,7 @@ def api_save_media_cues(project_id: int, media_id: int, req: MediaCuesSaveReq):
             ),
         )
         conn.commit()
+        auto_sync_project_mod(project_id)
         return {"ok": True}
     finally:
         conn.close()
@@ -1006,6 +1012,7 @@ def api_delete_replacement(rule_id: int):
 def api_apply_replacements_to_project(project_id: int):
     try:
         res = apply_rules_to_project(project_id)
+        auto_sync_project_mod(project_id)
         return {"ok": True, **res, "project": get_project_summary(project_id)}
     except Exception as exc:
         log_error("api_apply_replacements", exc, {"project_id": project_id})

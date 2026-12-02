@@ -439,3 +439,35 @@ def export_project_as_mod(
         }
     finally:
         conn.close()
+
+
+def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
+    """
+    Automatically keep a non-destructive `MODS\\Tradu_Propia\\` (Base Game) or
+    `MODS\\TraduFM_<FM>_Propia\\` (Fan Mission) folder synced whenever edits or
+    translations are saved, without altering original files or active `cam_mod.ini` toggles.
+    """
+    conn = get_conn()
+    try:
+        proj = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            return None
+        has_work = (
+            conn.execute(
+                "SELECT 1 FROM segments WHERE project_id = ? AND target_es != '' LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            or conn.execute(
+                "SELECT 1 FROM media_assets WHERE project_id = ? AND transcribed = 1 LIMIT 1",
+                (project_id,),
+            ).fetchone()
+        )
+        if not has_work:
+            return None
+    finally:
+        conn.close()
+
+    try:
+        return export_project_as_mod(project_id=project_id, variant_name="Propia", activate_now=False)
+    except Exception:
+        return None

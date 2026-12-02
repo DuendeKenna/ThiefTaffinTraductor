@@ -52,19 +52,149 @@ def _detect_default_mxpack_path() -> str:
 DEFAULT_MXPACK_PATH = _detect_default_mxpack_path()
 
 
+def resolve_angelloader_dir(settings: dict[str, str] | None = None) -> pathlib.Path | None:
+    """Locate the AngelLoader folder from explicit setting or `<mxpack_path>/AngelLoader`."""
+    cfg = settings if settings is not None else get_settings()
+    custom = (cfg.get("angelloader_dir") or "").strip()
+    if custom:
+        p = pathlib.Path(custom)
+        if p.exists():
+            return p
+    mxp = (cfg.get("mxpack_path") or "").strip()
+    if mxp:
+        cand = pathlib.Path(mxp) / "AngelLoader"
+        if cand.exists():
+            return cand
+    if DEFAULT_MXPACK_PATH:
+        cand = pathlib.Path(DEFAULT_MXPACK_PATH) / "AngelLoader"
+        if cand.exists():
+            return cand
+    return None
+
+
+def _read_cam_mod_fm_path(game_dir: pathlib.Path) -> pathlib.Path:
+    """Read `fm_path` from `cam_mod.ini` if set, otherwise `<game_dir>/FMs`."""
+    cam_mod = game_dir / "cam_mod.ini"
+    if cam_mod.exists():
+        try:
+            for ln in cam_mod.read_text(encoding="cp1252", errors="replace").splitlines():
+                s = ln.strip()
+                if not s or s.startswith(";"):
+                    continue
+                if s.lower().startswith("fm_path") and len(s) > 7 and s[7].isspace():
+                    val = s[7:].strip().strip('"').strip("'")
+                    if val:
+                        p = pathlib.Path(val)
+                        return p if p.is_absolute() else (game_dir / p).resolve()
+        except Exception:
+            pass
+    return game_dir / "FMs"
+
+
+def read_angelloader_paths(settings: dict[str, str] | None = None) -> dict[str, Any]:
+    """Parse `AngelLoader/Data/Config.ini` to get T1/T2 game directories and installed FMs folders."""
+    al_dir = resolve_angelloader_dir(settings)
+    info: dict[str, Any] = {
+        "angelloader_dir": al_dir,
+        "t1_dir": None,
+        "t2_dir": None,
+        "t1_fms_dir": None,
+        "t2_fms_dir": None,
+    }
+    if not al_dir:
+        return info
+    cfg_ini = al_dir / "Data" / "Config.ini"
+    if cfg_ini.exists():
+        try:
+            for ln in cfg_ini.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = ln.strip()
+                if "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k_low = k.strip().lower()
+                val = v.strip()
+                if not val:
+                    continue
+                if k_low == "t1exe":
+                    p = pathlib.Path(val).parent
+                    if p.exists():
+                        info["t1_dir"] = p
+                        info["t1_fms_dir"] = _read_cam_mod_fm_path(p)
+                elif k_low == "t2exe":
+                    p = pathlib.Path(val).parent
+                    if p.exists():
+                        info["t2_dir"] = p
+                        info["t2_fms_dir"] = _read_cam_mod_fm_path(p)
+        except Exception:
+            pass
+    return info
+
+
+def read_angelloader_installed_fms(settings: dict[str, str] | None = None) -> dict[tuple[str, str], dict[str, str]]:
+    """
+    Parse `AngelLoader/Data/FMData.ini` and return metadata for installed FMs:
+    `{(game_code, installed_dir_lower): {"title": ..., "author": ..., "archive": ...}}`.
+    """
+    al_dir = resolve_angelloader_dir(settings)
+    if not al_dir:
+        return {}
+    fmdata = al_dir / "Data" / "FMData.ini"
+    if not fmdata.exists():
+        return {}
+
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    cur: dict[str, str] = {}
+
+    def _flush() -> None:
+        if not cur:
+            return
+        if cur.get("Installed", "").lower() != "true":
+            return
+        idir = cur.get("InstalledDir", "").strip()
+        g_raw = cur.get("Game", "").strip().lower()
+        if not idir or g_raw not in ("thief1", "thief2"):
+            return
+        gcode = "T1" if g_raw == "thief1" else "T2"
+        out[(gcode, idir.lower())] = {
+            "title": cur.get("Title", "").strip() or idir,
+            "author": cur.get("Author", "").strip(),
+            "archive": cur.get("Archive", "").strip(),
+        }
+
+    try:
+        for ln in fmdata.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if s == "[FM]":
+                _flush()
+                cur = {}
+            elif "=" in s:
+                k, v = s.split("=", 1)
+                cur[k.strip()] = v.strip()
+        _flush()
+    except Exception:
+        pass
+    return out
+
+
 def resolve_game_dir(game: str, settings: dict[str, str] | None = None) -> pathlib.Path | None:
-    """Resolve Thief 1 or Thief 2 installation directory from explicit setting or optional pack root."""
+    """Resolve Thief 1 or Thief 2 installation directory (explicit setting -> AngelLoader Config.ini -> pack root)."""
     cfg = settings if settings is not None else get_settings()
     g = game.upper()
     if g == "T1":
         custom = (cfg.get("thief1_dir") or "").strip()
         if custom:
             return pathlib.Path(custom)
+        al = read_angelloader_paths(cfg)
+        if al["t1_dir"]:
+            return al["t1_dir"]
         mxp = (cfg.get("mxpack_path") or "").strip()
         return (pathlib.Path(mxp) / "Thief - The Dark Project") if mxp else None
     custom = (cfg.get("thief2_dir") or "").strip()
     if custom:
         return pathlib.Path(custom)
+    al = read_angelloader_paths(cfg)
+    if al["t2_dir"]:
+        return al["t2_dir"]
     mxp = (cfg.get("mxpack_path") or "").strip()
     return (pathlib.Path(mxp) / "Thief 2 - The Metal Age") if mxp else None
 
@@ -72,7 +202,7 @@ def resolve_game_dir(game: str, settings: dict[str, str] | None = None) -> pathl
 def resolve_fm_search_dirs(
     game: str, settings: dict[str, str] | None = None
 ) -> list[tuple[str, pathlib.Path]]:
-    """Return deduplicated `(label, path)` folders to scan for Fan Missions of `game` (`T1` or `T2`)."""
+    """Return deduplicated `(label, path)` folders containing installed/unpacked Fan Missions (`FMs/`)."""
     cfg = settings if settings is not None else get_settings()
     g = game.upper()
     key = "t1_fms_dir" if g == "T1" else "t2_fms_dir"
@@ -81,13 +211,16 @@ def resolve_fm_search_dirs(
     candidates: list[tuple[str, pathlib.Path]] = []
     seen: set[str] = set()
 
-    def _add(label: str, p: pathlib.Path) -> None:
-        if not p.exists() or not p.is_dir():
+    def _add(label: str, p: pathlib.Path | None) -> None:
+        if not p or not p.exists() or not p.is_dir():
             return
         norm = p.resolve().as_posix().lower()
         if norm not in seen:
             seen.add(norm)
             candidates.append((label, p))
+
+    al = read_angelloader_paths(cfg)
+    _add("AngelLoader (Instaladas)", al["t1_fms_dir"] if g == "T1" else al["t2_fms_dir"])
 
     if raw_custom:
         for chunk in raw_custom.replace("\r", "\n").replace(";", "\n").split("\n"):
@@ -98,8 +231,7 @@ def resolve_fm_search_dirs(
 
     gdir = resolve_game_dir(g, cfg)
     if gdir and gdir.exists():
-        _add("FMs Collection", gdir / "FMs Collection")
-        _add("FMs (Instaladas)", gdir / "FMs")
+        _add("FMs (Instaladas)", _read_cam_mod_fm_path(gdir))
 
     return candidates
 
@@ -262,6 +394,7 @@ def init_db() -> None:
         now = utc_now_iso()
         defaults = {
             "mxpack_path": DEFAULT_MXPACK_PATH,
+            "angelloader_dir": "",
             "thief1_dir": "",
             "thief2_dir": "",
             "t1_fms_dir": "",

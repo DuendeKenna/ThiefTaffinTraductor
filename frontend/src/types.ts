@@ -84,6 +84,8 @@ export interface DiscoveredFM {
   game_label: string;
   source_bucket: string;
   name: string;
+  author?: string;
+  installed_dir?: string;
   kind: 'directory' | 'archive';
   path: string;
   archive_path: string;
@@ -183,6 +185,7 @@ export interface TranslationModsState {
 export interface BootstrapResponse {
   settings: {
     mxpack_path: string;
+    angelloader_dir?: string;
     thief1_dir?: string;
     thief2_dir?: string;
     t1_fms_dir?: string;

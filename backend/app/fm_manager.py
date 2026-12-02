@@ -34,6 +34,7 @@ from .db import (
     MEDIA_CACHE_DIR,
     get_conn,
     get_settings,
+    read_angelloader_installed_fms,
     resolve_fm_search_dirs,
     resolve_game_dir,
     utc_now_iso,
@@ -171,8 +172,9 @@ def _read_fm_existing_spanish_ref(fm_dir: pathlib.Path, rel_path: str, is_sub: b
 
 
 def discover_available_fms() -> list[dict[str, Any]]:
-    """List all Fan Missions found in configured T1/T2 FM folders and game subdirectories."""
+    """List unpacked/installed Fan Missions from AngelLoader and configured T1/T2 FM folders."""
     settings = get_settings()
+    installed_meta = read_angelloader_installed_fms(settings)
     games = [
         ("T1", "Thief: The Dark Project / Gold"),
         ("T2", "Thief II: The Metal Age"),
@@ -188,7 +190,7 @@ def discover_available_fms() -> list[dict[str, Any]]:
         conn.close()
 
     results: list[dict[str, Any]] = []
-    seen_names: set[tuple[str, str]] = set()
+    seen_dirs: set[str] = set()
 
     export_sub_low = (settings.get("export_subfolder_name") or "_TraduExport").strip().lower()
     skip_export_dirs = {"_tradus", "_traduexport", export_sub_low}
@@ -196,46 +198,33 @@ def discover_available_fms() -> list[dict[str, Any]]:
         for folder_label, base in resolve_fm_search_dirs(game_code, settings):
             if not base.exists():
                 continue
-            # 1. Directories first
-            for item in sorted(base.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+            for item in sorted(base.iterdir(), key=lambda x: x.name.lower()):
+                if not item.is_dir():
+                    continue
                 if item.name.startswith(".") or item.name.lower() in skip_export_dirs:
                     continue
-                if item.is_dir():
-                    seen_names.add((game_code, item.name.lower()))
-                    norm = item.resolve().as_posix().lower()
-                    proj = imported_by_path.get(norm)
-                    has_backup = (item / BACKUP_DIR_NAME).exists()
-                    results.append(
-                        {
-                            "game": game_code,
-                            "game_label": game_label,
-                            "source_bucket": folder_label,
-                            "name": item.name,
-                            "kind": "directory",
-                            "path": str(item),
-                            "archive_path": "",
-                            "imported_project_id": proj["id"] if proj else None,
-                            "has_backup": has_backup,
-                        }
-                    )
-                elif item.suffix.lower() in (".zip", ".7z", ".crf"):
-                    stem = item.stem
-                    if (game_code, stem.lower()) in seen_names:
-                        # Already listed the unpacked folder right next to the archive!
-                        continue
-                    results.append(
-                        {
-                            "game": game_code,
-                            "game_label": game_label,
-                            "source_bucket": folder_label,
-                            "name": stem,
-                            "kind": "archive",
-                            "path": "",
-                            "archive_path": str(item),
-                            "imported_project_id": None,
-                            "has_backup": False,
-                        }
-                    )
+                norm = item.resolve().as_posix().lower()
+                if norm in seen_dirs:
+                    continue
+                seen_dirs.add(norm)
+                proj = imported_by_path.get(norm)
+                meta = installed_meta.get((game_code, item.name.lower()), {})
+                has_backup = (item / BACKUP_DIR_NAME).exists()
+                results.append(
+                    {
+                        "game": game_code,
+                        "game_label": game_label,
+                        "source_bucket": folder_label,
+                        "name": meta.get("title") or item.name,
+                        "author": meta.get("author", ""),
+                        "installed_dir": item.name,
+                        "kind": "directory",
+                        "path": str(item),
+                        "archive_path": "",
+                        "imported_project_id": proj["id"] if proj else None,
+                        "has_backup": has_backup,
+                    }
+                )
     return results
 
 

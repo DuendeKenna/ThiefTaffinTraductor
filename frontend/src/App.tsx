@@ -350,6 +350,7 @@ export const App: React.FC = () => {
         open={showSettings}
         onClose={() => setShowSettings(false)}
         initialMxpackPath={boot.settings.mxpack_path}
+        initialAngelloaderDir={boot.settings.angelloader_dir || ''}
         initialThief1Dir={boot.settings.thief1_dir || ''}
         initialThief2Dir={boot.settings.thief2_dir || ''}
         initialT1FmsDir={boot.settings.t1_fms_dir || ''}
