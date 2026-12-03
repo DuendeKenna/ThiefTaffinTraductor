@@ -28,6 +28,7 @@ def main() -> None:
     # 2. Run PyInstaller
     sep = ";" if platform.system() == "Windows" else ":"
     add_data_arg = f"{FRONTEND_DIST}{sep}frontend/dist"
+    angelloader_dir = ROOT / "angelloader"
     icon_path = ROOT / "assets" / "ttt.ico"
 
     cmd = [
@@ -42,6 +43,8 @@ def main() -> None:
     ]
     if platform.system() == "Windows" and icon_path.exists():
         cmd.extend(["--icon", str(icon_path)])
+    if angelloader_dir.exists():
+        cmd.extend(["--add-data", f"{angelloader_dir}{sep}angelloader"])
 
     cmd.extend([
         "--paths",

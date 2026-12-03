@@ -18,6 +18,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .angelloader_i18n import (
+    download_repo_spanish_ini,
+    get_angelloader_i18n_state,
+    save_angelloader_spanish_ini,
+    translate_angelloader_entries,
+)
 from .codec import validate_segment_gameplay
 from .corpus import ensure_corpus_indexed, search_corpus
 from .db import (
@@ -173,6 +179,15 @@ class SaveFmInfoReq(BaseModel):
 
 class TranslateSnippetReq(BaseModel):
     text: str
+
+
+class SaveAngelLoaderI18nReq(BaseModel):
+    entries: list[dict[str, Any]]
+    target: str = "user"
+
+
+class TranslateAngelLoaderReq(BaseModel):
+    entries: list[dict[str, Any]]
 
 
 class ImportFMReq(BaseModel):
@@ -389,6 +404,49 @@ def api_translate_fm_info_selection(project_id: int, req: TranslateSnippetReq):
         return translate_text_snippet(req.text)
     except Exception as exc:
         log_error("api_translate_fm_info_selection", exc, {"project_id": project_id})
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# AngelLoader UI Localization (`Spanish.ini`) Endpoints
+# ==============================================================================
+
+
+@app.get("/api/angelloader/i18n")
+def api_get_angelloader_i18n():
+    try:
+        return get_angelloader_i18n_state()
+    except Exception as exc:
+        log_error("api_get_angelloader_i18n", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/angelloader/i18n/download-repo")
+def api_download_angelloader_repo():
+    try:
+        return download_repo_spanish_ini()
+    except Exception as exc:
+        log_error("api_download_angelloader_repo", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/angelloader/i18n/save")
+def api_save_angelloader_i18n(req: SaveAngelLoaderI18nReq):
+    try:
+        return save_angelloader_spanish_ini(req.entries, target=req.target)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        log_error("api_save_angelloader_i18n", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/angelloader/i18n/translate-missing")
+def api_translate_angelloader_missing(req: TranslateAngelLoaderReq):
+    try:
+        return translate_angelloader_entries(req.entries)
+    except Exception as exc:
+        log_error("api_translate_angelloader_missing", exc)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 

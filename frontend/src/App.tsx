@@ -7,12 +7,14 @@ import {
   Film,
   Flag,
   FolderOpen,
+  Languages,
   RefreshCw,
   Replace,
   ScrollText,
   Settings,
 } from 'lucide-react';
 import { api } from './api';
+import { AngelLoaderWorkspace } from './components/AngelLoaderWorkspace';
 import { EditorWorkspace } from './components/EditorWorkspace';
 import { LoreCorpusWorkspace } from './components/LoreCorpusWorkspace';
 import { MediaWorkspace } from './components/MediaWorkspace';
@@ -21,7 +23,7 @@ import { ReplaceWorkspace } from './components/ReplaceWorkspace';
 import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
 import type { BaseGameEntry, BootstrapResponse, DiscoveredFM, GlossaryTerm, ProjectSummary, ReplacementRule } from './types';
 
-type TabId = 'editor' | 'replace' | 'media' | 'lore' | 'style';
+type TabId = 'editor' | 'replace' | 'media' | 'lore' | 'style' | 'angelloader';
 
 export const App: React.FC = () => {
   const [boot, setBoot] = useState<BootstrapResponse | null>(null);
@@ -350,6 +352,18 @@ export const App: React.FC = () => {
             <BrainCircuit className="w-3.5 h-3.5" />
             Estilo Argentino
           </button>
+
+          <button
+            onClick={() => setActiveTab('angelloader')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+              activeTab === 'angelloader'
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Languages className="w-3.5 h-3.5" />
+            AngelLoader ES
+          </button>
         </nav>
 
         {/* Right Progress + Export + API Settings */}
@@ -475,6 +489,14 @@ export const App: React.FC = () => {
         {activeTab === 'style' && (
           <StyleMemoryWorkspace
             hasApiKey={boot.settings.has_api_key}
+            onOpenSettings={() => setShowSettings(true)}
+            notify={notify}
+          />
+        )}
+        {activeTab === 'angelloader' && (
+          <AngelLoaderWorkspace
+            hasApiKey={boot.settings.has_api_key}
+            translationEngine={boot.settings.translation_engine || 'gemini'}
             onOpenSettings={() => setShowSettings(true)}
             notify={notify}
           />

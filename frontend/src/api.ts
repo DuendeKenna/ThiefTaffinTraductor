@@ -1,4 +1,6 @@
 import type {
+  AngelLoaderI18nEntry,
+  AngelLoaderI18nState,
   BaseGameEntry,
   BootstrapResponse,
   CorpusHit,
@@ -412,4 +414,36 @@ export const api = {
         body: JSON.stringify({ text }),
       }
     ),
+
+  getAngelLoaderI18n: () =>
+    requestJson<AngelLoaderI18nState>('/api/angelloader/i18n'),
+
+  downloadAngelLoaderRepo: () =>
+    requestJson<AngelLoaderI18nState>('/api/angelloader/i18n/download-repo', {
+      method: 'POST',
+    }),
+
+  saveAngelLoaderI18n: (
+    entries: AngelLoaderI18nEntry[],
+    target: 'user' | 'repo' | 'export' = 'user'
+  ) =>
+    requestJson<{
+      ok: boolean;
+      saved_path?: string;
+      target?: string;
+      ini_text?: string;
+      filename?: string;
+    }>('/api/angelloader/i18n/save', {
+      method: 'PUT',
+      body: JSON.stringify({ entries, target }),
+    }),
+
+  translateAngelLoaderMissing: (entries: AngelLoaderI18nEntry[]) =>
+    requestJson<{
+      translated: { section: string; key: string; text_es: string }[];
+      model_used: string;
+    }>('/api/angelloader/i18n/translate-missing', {
+      method: 'POST',
+      body: JSON.stringify({ entries }),
+    }),
 };

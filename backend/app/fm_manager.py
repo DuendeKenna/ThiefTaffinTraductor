@@ -1778,7 +1778,8 @@ def save_fm_info_file(project_id: int, rel_path: str, content_es: str) -> dict[s
         p = pathlib.Path(clean_name)
         es_name = f"{p.stem}_ES{p.suffix}" if not p.stem.lower().endswith("_es") else clean_name
         dst = fm_dir / es_name
-        dst.write_text(content_es, encoding="utf-8")
+        crlf_text = content_es.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+        dst.write_bytes(crlf_text.encode("utf-8"))
         return {"ok": True, "saved_path": str(dst), "rel_path": clean_name, "saved_rel_path": es_name}
     finally:
         conn.close()

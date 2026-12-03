@@ -259,3 +259,31 @@ export interface BootstrapResponse {
     memory: number;
   };
 }
+
+export interface AngelLoaderI18nEntry {
+  section: string;
+  key: string;
+  text_en: string;
+  ref_en: string;
+  text_es: string;
+  status: 'ok' | 'missing' | 'changed';
+}
+
+export interface AngelLoaderI18nState {
+  angelloader_found: boolean;
+  angelloader_dir: string;
+  english_path: string;
+  spanish_path: string;
+  spanish_exists: boolean;
+  is_maintainer_repo: boolean;
+  download_source?: 'github' | 'bundled';
+  counts: {
+    total: number;
+    translated: number;
+    missing: number;
+    changed: number;
+    obsolete: number;
+  };
+  sections: string[];
+  entries: AngelLoaderI18nEntry[];
+}
