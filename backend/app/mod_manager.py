@@ -16,7 +16,15 @@ import shutil
 from typing import Any
 
 from .codec import TargetKind
-from .db import DATA_DIR, ROOT_DIR, get_conn, get_settings, resolve_game_dir, utc_now_iso
+from .db import (
+    DATA_DIR,
+    ROOT_DIR,
+    get_conn,
+    get_settings,
+    resolve_angelloader_dir,
+    resolve_game_dir,
+    utc_now_iso,
+)
 from .fm_manager import (
     _localized_spanish_rel_path,
     _read_base_game_ref_bytes,
@@ -441,6 +449,111 @@ def export_project_as_mod(
         conn.close()
 
 
+def sync_angelloader_fm_spanish(fm_dir: pathlib.Path, game: str) -> bool:
+    """
+    Update AngelLoader's `Data/FMData.ini` for an installed FM so `spanish` is listed
+    in `Langs=` (e.g. `Langs=english,spanish`) and `SelectedLang=spanish` is enabled
+    automatically (without overwriting a user's explicit non-default choice).
+    """
+    al_dir = resolve_angelloader_dir(get_settings())
+    if not al_dir:
+        return False
+    fmdata_path = al_dir / "Data" / "FMData.ini"
+    if not fmdata_path.is_file():
+        return False
+
+    target_dir_low = fm_dir.name.lower()
+    target_game_low = "thief1" if game.upper() == "T1" else "thief2"
+
+    raw = fmdata_path.read_bytes().decode("utf-8", errors="replace")
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+    # Split into header + [FM] blocks
+    blocks: list[list[str]] = []
+    cur: list[str] = []
+    for ln in lines:
+        if ln.strip() == "[FM]":
+            blocks.append(cur)
+            cur = [ln]
+        else:
+            cur.append(ln)
+    blocks.append(cur)
+
+    changed = False
+    for b_idx, blk in enumerate(blocks):
+        if not blk or blk[0].strip() != "[FM]":
+            continue
+        kv: dict[str, str] = {}
+        for ln in blk[1:]:
+            if "=" in ln:
+                k, v = ln.split("=", 1)
+                kv[k.strip()] = v.strip()
+        if kv.get("InstalledDir", "").lower() != target_dir_low:
+            continue
+        if kv.get("Game", "").lower() != target_game_low:
+            continue
+
+        # Ensure LangsScanned=True, spanish in Langs=, and SelectedLang=spanish if unset
+        has_langs = False
+        has_langs_scanned = False
+        has_selected_lang = False
+        new_blk: list[str] = []
+        langs_insert_pos = -1
+
+        for ln in blk:
+            s = ln.strip()
+            if s.startswith("LangsScanned="):
+                has_langs_scanned = True
+                if s != "LangsScanned=True":
+                    changed = True
+                new_blk.append("LangsScanned=True")
+            elif s.startswith("Langs="):
+                has_langs = True
+                existing_langs = [x.strip().lower() for x in s[6:].split(",") if x.strip()]
+                if "spanish" not in existing_langs:
+                    existing_langs.append("spanish")
+                    changed = True
+                new_blk.append("Langs=" + ",".join(existing_langs))
+                langs_insert_pos = len(new_blk)
+            elif s.startswith("SelectedLang="):
+                has_selected_lang = True
+                val = s[13:].strip().lower()
+                if not val or val == "default":
+                    new_blk.append("SelectedLang=spanish")
+                    changed = True
+                else:
+                    new_blk.append(ln)
+            else:
+                new_blk.append(ln)
+
+        if not has_langs_scanned:
+            new_blk.append("LangsScanned=True")
+            changed = True
+        if not has_langs:
+            new_blk.append("Langs=english,spanish")
+            langs_insert_pos = len(new_blk)
+            changed = True
+        if not has_selected_lang:
+            if langs_insert_pos != -1:
+                new_blk.insert(langs_insert_pos, "SelectedLang=spanish")
+            else:
+                new_blk.append("SelectedLang=spanish")
+            changed = True
+
+        blocks[b_idx] = new_blk
+        break
+
+    if changed:
+        out_lines: list[str] = []
+        for blk in blocks:
+            out_lines.extend(blk)
+        out_text = "\r\n".join(out_lines)
+        tmp_path = fmdata_path.with_name("FMData.ini.ttt_tmp")
+        tmp_path.write_bytes(out_text.encode("utf-8"))
+        tmp_path.replace(fmdata_path)
+    return changed
+
+
 def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
     """
     Automatically keep translations synced non-destructively whenever edits or
@@ -451,7 +564,10 @@ def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
     """
     conn = get_conn()
     try:
-        proj = conn.execute("SELECT id, project_kind FROM projects WHERE id = ?", (project_id,)).fetchone()
+        proj = conn.execute(
+            "SELECT id, project_kind, game, fm_path FROM projects WHERE id = ?",
+            (project_id,),
+        ).fetchone()
         if not proj:
             return None
         has_work = (
@@ -467,6 +583,8 @@ def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
         if not has_work:
             return None
         is_base_game = (proj["project_kind"] or "fm") == "base_game"
+        fm_path_str = proj["fm_path"] or ""
+        game_code = proj["game"] or "T2"
     finally:
         conn.close()
 
@@ -475,11 +593,14 @@ def auto_sync_project_mod(project_id: int) -> dict[str, Any] | None:
             return export_project_as_mod(project_id=project_id, variant_name="Propia", activate_now=False)
         from .fm_manager import export_project_to_fm
 
-        return export_project_to_fm(
+        res = export_project_to_fm(
             project_id=project_id,
             overlay_active_paths=False,
             build_zip_package=False,
             package_format="none",
         )
+        if fm_path_str:
+            sync_angelloader_fm_spanish(pathlib.Path(fm_path_str), game_code)
+        return res
     except Exception:
         return None
