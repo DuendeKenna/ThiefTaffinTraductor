@@ -650,37 +650,42 @@ export const EditorWorkspace: React.FC<Props> = ({
   };
 
   const executePropagate = async () => {
+    const origClean = propTermEn.trim();
     const findClean = propFindEs.trim();
     const repClean = propReplaceEs.trim();
-    if (!findClean || !repClean) {
-      notify('Completá tanto el texto actual en español como el reemplazo.', 'info');
-      return;
-    }
-    if (findClean.toLowerCase() === repClean.toLowerCase()) {
-      notify('El texto actual y el reemplazo son iguales: cambiá "Texto actual en español" por la traducción vieja que querés reemplazar.', 'info');
+    if ((!origClean && !findClean) || !repClean) {
+      notify('Completá el término en Idioma Original y el reemplazo.', 'info');
       return;
     }
     try {
       const res = await api.propagateTerm(projectId, {
         find_es: findClean,
         replace_es: repClean,
-        term_en_for_glossary: propTermEn,
-        save_to_glossary: Boolean(propTermEn.trim()),
+        term_en_for_glossary: origClean,
+        save_to_glossary: Boolean(origClean),
       });
-      if (draftEs.toLowerCase().includes(findClean.toLowerCase())) {
-        const rx = new RegExp(findClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-        setDraftEs((prev) => prev.replace(rx, repClean));
+      for (const cand of [findClean, origClean].filter(Boolean)) {
+        if (cand.toLowerCase() !== repClean.toLowerCase() && draftEs.toLowerCase().includes(cand.toLowerCase())) {
+          const rx = new RegExp(cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+          setDraftEs((prev) => prev.replace(rx, repClean));
+        }
       }
-      if (res.updated_segments > 0) {
-        notify(`Reemplazo aplicado en ${res.updated_segments} segmentos de la misión.`, 'success');
+      const flagged = res.flagged_segments || 0;
+      if (res.updated_segments > 0 || flagged > 0) {
+        const parts: string[] = [];
+        if (res.updated_segments > 0) parts.push(`reemplazado en ${res.updated_segments} textos`);
+        if (flagged > 0) parts.push(`${flagged} marcados A VER con sugerencia Lore`);
+        notify(`Propagado: ${parts.join(' y ')}.`, 'success');
       } else {
         notify(
-          `No se encontró "${findClean}" en textos traducidos al español${propTermEn.trim() ? ' (término actualizado en el Glosario Lore)' : ''}.`,
+          origClean
+            ? `Fijado en el Glosario Lore (${origClean} → ${repClean}). No había traducciones previas para actualizar.`
+            : `No se encontró "${findClean}" en textos traducidos.`,
           'info'
         );
       }
       setShowPropagateBox(false);
-      if (propTermEn.trim() && onGlossaryMutated) onGlossaryMutated();
+      if (origClean && onGlossaryMutated) onGlossaryMutated();
       onProjectMutated();
       await fetchSegments(true);
     } catch (err: any) {
@@ -789,7 +794,7 @@ export const EditorWorkspace: React.FC<Props> = ({
               ref={searchInputRef}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar inglés, español, clave o archivo... (Ctrl+F)"
+              placeholder="Buscar idioma original, traducción, clave o archivo... (Ctrl+F)"
               className="w-full bg-[#0b0d13] border border-slate-700/80 focus:border-amber-500/60 rounded-md pl-8 pr-3 py-1.5 text-xs text-slate-100 outline-none"
             />
           </div>
@@ -1219,7 +1224,7 @@ export const EditorWorkspace: React.FC<Props> = ({
               <div className="bg-[#121622] border border-slate-800 rounded-lg p-4">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Texto Original (Inglés) — seleccioná cualquier palabra para consultar Lore o marcar A VER
+                    Texto en Idioma Original — seleccioná cualquier palabra para consultar Lore o marcar A VER
                   </span>
                   <span className="text-[11px] text-slate-500">{selectedSegment.source_en.length} caract.</span>
                 </div>
@@ -1332,7 +1337,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                       <input
                         value={manualFlagEn}
                         onChange={(e) => setManualFlagEn(e.target.value)}
-                        placeholder="Término o frase en inglés..."
+                        placeholder="Término o frase en Idioma Original..."
                         className="bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100"
                       />
                       <input
@@ -1478,23 +1483,17 @@ export const EditorWorkspace: React.FC<Props> = ({
                       Cerrar
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                     <input
                       value={propTermEn}
                       onChange={(e) => setPropTermEn(e.target.value)}
-                      placeholder="Inglés original (p/ Glosario)"
-                      className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-xs"
-                    />
-                    <input
-                      value={propFindEs}
-                      onChange={(e) => setPropFindEs(e.target.value)}
-                      placeholder="Texto actual en español"
+                      placeholder="Idioma Original (ej: Hoofed Liar)"
                       className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-xs"
                     />
                     <input
                       value={propReplaceEs}
                       onChange={(e) => setPropReplaceEs(e.target.value)}
-                      placeholder="Reemplazar por..."
+                      placeholder="Reemplazar por (ej: El Chamuyo con Cascos)"
                       className="bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-xs"
                     />
                     <button
@@ -1527,7 +1526,14 @@ export const EditorWorkspace: React.FC<Props> = ({
                       + Nota A VER
                     </button>
                     <button
-                      onClick={() => setShowPropagateBox(!showPropagateBox)}
+                      onClick={() => {
+                        if (!showPropagateBox) {
+                          if (selectedSourceSnippet) setPropTermEn(selectedSourceSnippet);
+                          if (selectedTargetSnippet) setPropReplaceEs(selectedTargetSnippet);
+                          setPropFindEs('');
+                        }
+                        setShowPropagateBox(!showPropagateBox);
+                      }}
                       className="text-sky-300 hover:underline cursor-pointer"
                     >
                       Propagar término

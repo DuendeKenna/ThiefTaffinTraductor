@@ -655,7 +655,7 @@ export const MediaWorkspace: React.FC<Props> = ({
                   <input
                     value={c.text_en}
                     onChange={(e) => updateCue(idx, { text_en: e.target.value })}
-                    placeholder="Texto original en inglés (opcional)..."
+                    placeholder="Texto en Idioma Original (opcional)..."
                     className="w-full bg-[#090b10]/70 border border-slate-800 rounded px-2 py-1 text-[11px] text-slate-400 outline-none"
                   />
                 </div>

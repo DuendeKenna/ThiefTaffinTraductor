@@ -215,7 +215,7 @@ class ToggleReviewReq(BaseModel):
 
 
 class PropagateTermReq(BaseModel):
-    find_es: str
+    find_es: str = ""
     replace_es: str
     term_en_for_glossary: str = ""
     save_to_glossary: bool = False
@@ -741,58 +741,123 @@ def api_toggle_review(segment_id: int, req: ToggleReviewReq):
 
 @app.post("/api/projects/{project_id}/propagate-term")
 def api_propagate_term(project_id: int, req: PropagateTermReq):
-    """Replace a term consistently across all translated segments of the mission & optionally add to Glossary."""
+    """Replace a term consistently across all translated segments of the mission & fix in Glossary."""
     find_es = req.find_es.strip()
     replace_es = req.replace_es.strip()
-    if not find_es:
-        raise HTTPException(status_code=400, detail="Indicá el texto actual en español a buscar.")
+    term_en_clean = req.term_en_for_glossary.strip()
     if not replace_es:
-        raise HTTPException(status_code=400, detail="Indicá el texto nuevo de reemplazo.")
+        raise HTTPException(status_code=400, detail="Indicá el texto de reemplazo.")
+    if not find_es and not term_en_clean:
+        raise HTTPException(status_code=400, detail="Indicá el término en Idioma Original.")
+
     conn = get_conn()
     try:
+        old_glossary_es = ""
+        existing_glos = None
+        if term_en_clean:
+            existing_glos = conn.execute(
+                "SELECT id, term_es FROM glossary_terms WHERE LOWER(term_en) = LOWER(?)",
+                (term_en_clean,),
+            ).fetchone()
+            if existing_glos:
+                old_glossary_es = (existing_glos["term_es"] or "").strip()
+
         rows = conn.execute(
-            "SELECT id, source_en, target_es FROM segments WHERE project_id = ?",
+            "SELECT id, source_en, target_es, status, needs_review, review_flags_json FROM segments WHERE project_id = ?",
             (project_id,),
         ).fetchall()
-        pattern = re.compile(re.escape(find_es), re.IGNORECASE)
-        term_en_clean = req.term_en_for_glossary.strip()
+
         en_pattern = re.compile(re.escape(term_en_clean), re.IGNORECASE) if term_en_clean else None
         now = utc_now_iso()
         replaced_count = 0
+        flagged_count = 0
         matched_en_segments = 0
+
         for r in rows:
-            if en_pattern and en_pattern.search(r["source_en"]):
+            src = r["source_en"] or ""
+            tgt = r["target_es"] or ""
+            has_src_term = bool(en_pattern and en_pattern.search(src))
+            if has_src_term:
                 matched_en_segments += 1
-            if r["target_es"] and pattern.search(r["target_es"]):
-                new_txt = pattern.sub(replace_es, r["target_es"])
-                if new_txt != r["target_es"]:
-                    conn.execute(
-                        "UPDATE segments SET target_es = ?, updated_at = ? WHERE id = ?",
-                        (new_txt, now, r["id"]),
+
+            flags = json.loads(r["review_flags_json"] or "[]")
+            if not tgt.strip():
+                continue
+
+            # Candidate strings in target_es to replace with replace_es
+            candidates: list[str] = []
+            for cand in (find_es, old_glossary_es, term_en_clean):
+                if cand and cand.lower() != replace_es.lower() and cand not in candidates:
+                    candidates.append(cand)
+            if term_en_clean:
+                for fl in flags:
+                    fl_en = (fl.get("term_en") or "").strip()
+                    fl_es = (fl.get("term_es") or "").strip()
+                    if fl_en.lower() == term_en_clean.lower() and fl_es and fl_es.lower() != replace_es.lower():
+                        if fl_es not in candidates:
+                            candidates.append(fl_es)
+
+            new_txt = tgt
+            for cand in candidates:
+                pat = re.compile(re.escape(cand), re.IGNORECASE)
+                if pat.search(new_txt):
+                    new_txt = pat.sub(replace_es, new_txt)
+
+            if new_txt != tgt:
+                conn.execute(
+                    "UPDATE segments SET target_es = ?, updated_at = ? WHERE id = ?",
+                    (new_txt, now, r["id"]),
+                )
+                replaced_count += 1
+            elif has_src_term and replace_es.lower() not in tgt.lower():
+                # Original term exists in source, but AI used an unlisted phrasing: flag with Lore suggestion
+                already = any(
+                    (fl.get("term_en") or "").strip().lower() == term_en_clean.lower()
+                    for fl in flags
+                )
+                if not already:
+                    flags.append(
+                        {
+                            "term_en": term_en_clean,
+                            "term_es": "",
+                            "alternatives": [replace_es],
+                            "reason": f"Glosario Lore: aplicá '{replace_es}'",
+                            "resolved": False,
+                        }
                     )
-                    replaced_count += 1
+                    new_status = "needs_review" if r["status"] in ("ai_draft", "pending", "base_match") else r["status"]
+                    conn.execute(
+                        "UPDATE segments SET needs_review = 1, status = ?, review_flags_json = ?, updated_at = ? WHERE id = ?",
+                        (new_status, json.dumps(flags, ensure_ascii=False), now, r["id"]),
+                    )
+                    flagged_count += 1
 
         if req.save_to_glossary and term_en_clean:
-            conn.execute(
-                """
-                INSERT INTO glossary_terms(term_en, term_es, category, status, alternatives_json, notes, updated_at)
-                VALUES (?, ?, 'lore', 'locked', ?, 'Fijado desde propagación global', ?)
-                ON CONFLICT(term_en) DO UPDATE SET
-                    term_es=excluded.term_es, status='locked', updated_at=excluded.updated_at
-                """,
-                (
-                    term_en_clean,
-                    replace_es,
-                    json.dumps([replace_es], ensure_ascii=False),
-                    now,
-                ),
-            )
+            if existing_glos:
+                conn.execute(
+                    "UPDATE glossary_terms SET term_es = ?, status = 'locked', updated_at = ? WHERE id = ?",
+                    (replace_es, now, existing_glos["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO glossary_terms(term_en, term_es, category, status, alternatives_json, notes, updated_at)
+                    VALUES (?, ?, 'lore', 'locked', ?, 'Fijado desde propagación global', ?)
+                    """,
+                    (
+                        term_en_clean,
+                        replace_es,
+                        json.dumps([replace_es], ensure_ascii=False),
+                        now,
+                    ),
+                )
         conn.commit()
         if replaced_count > 0:
             auto_sync_project_mod(project_id)
         return {
             "ok": True,
             "updated_segments": replaced_count,
+            "flagged_segments": flagged_count,
             "matched_en_segments": matched_en_segments,
         }
     finally:

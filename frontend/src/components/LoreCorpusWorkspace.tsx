@@ -114,7 +114,7 @@ export const LoreCorpusWorkspace: React.FC<Props> = ({
             <input
               value={glossarySearch}
               onChange={(e) => setGlossarySearch(e.target.value)}
-              placeholder="Filtrar glosario por inglés, español o notas..."
+              placeholder="Filtrar glosario por idioma original, traducción o notas..."
               className="w-full bg-[#0b0d13] border border-slate-800 rounded-md pl-8 pr-3 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-500/60"
             />
           </div>
@@ -198,7 +198,7 @@ export const LoreCorpusWorkspace: React.FC<Props> = ({
 
           <div className="space-y-3 text-xs">
             <div>
-              <label className="block text-slate-300 font-medium mb-1">Término en inglés</label>
+              <label className="block text-slate-300 font-medium mb-1">Término en Idioma Original</label>
               <input
                 value={termEn}
                 onChange={(e) => setTermEn(e.target.value)}
