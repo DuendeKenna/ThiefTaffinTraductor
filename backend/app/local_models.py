@@ -741,7 +741,7 @@ def _ensure_llama_server_running(model_id: str) -> None:
     raise RuntimeError(f"No se pudo iniciar llama-server para {model_id}.")
 
 
-def _call_llama_chat(system_prompt: str, user_prompt: str) -> str:
+def _call_llama_chat(system_prompt: str, user_prompt: str, max_tokens: int = 1536) -> str:
     payload = json.dumps(
         {
             "messages": [
@@ -749,7 +749,7 @@ def _call_llama_chat(system_prompt: str, user_prompt: str) -> str:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.25,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -758,7 +758,7 @@ def _call_llama_chat(system_prompt: str, user_prompt: str) -> str:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with urllib.request.urlopen(req, timeout=300) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     return (data["choices"][0]["message"]["content"] or "").strip()
 
@@ -798,7 +798,7 @@ def translate_segments_gguf(
         total_propagated = 0
         total_review = 0
 
-        CHUNK = 6
+        CHUNK = 3
         for i in range(0, len(rows), CHUNK):
             batch = rows[i : i + CHUNK]
             combined_en = "\n".join(s["source_en"] for s in batch)
@@ -818,13 +818,13 @@ def translate_segments_gguf(
             system_prompt = (
                 f"You are an expert literary video game translator translating Thief: The Dark Project / Thief 2 "
                 f"from {src_label} into {tgt_label}.\n"
-                f"{style_guide[:1800]}\n\n{lore_ctx[:1800]}\n\n"
+                f"{style_guide[:900]}\n\n{lore_ctx[:900]}\n\n"
                 "STRICT OUTPUT FORMAT: Return ONLY a valid JSON array with one object per input item:\n"
                 '[{"segment_id": 123, "target_text": "...", "needs_review": false}]\n'
                 "Keep numeric codes intact and preserve line breaks (\\n) where appropriate."
             )
             user_prompt = json.dumps(items, ensure_ascii=False, indent=2)
-            raw = _call_llama_chat(system_prompt, user_prompt)
+            raw = _call_llama_chat(system_prompt, user_prompt, max_tokens=1536)
 
             # Extract JSON array cleanly even if wrapped in ```json fences
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.DOTALL)
@@ -939,18 +939,13 @@ def translate_text_snippet(text: str) -> dict[str, str]:
             f"Preserve Thief proper nouns (Garrett, Hammerites, Keepers, Mechanists, Pagans, The City). "
             f"Preserve paragraph breaks. Return ONLY the translated text without commentary."
         )
-        translated = _llama_chat(
-            [
-                {"role": "system", "content": sys_msg},
-                {"role": "user", "content": raw},
-            ],
-            max_tokens=2048,
-        ).strip()
+        translated = _call_llama_chat(sys_msg, raw, max_tokens=2048).strip()
         out_text = apply_replacement_rules(translated, active_replacements, "books")
         return {"translated": out_text, "model_used": f"gguf/{model_id}"}
 
     # Default: Gemini API
-    from .gemini_service import _call_gemini_with_retry, _get_client_and_model
+    from google.genai import types
+    from .gemini_service import _generate_with_retry, _get_client_and_model
 
     client, gem_model = _get_client_and_model()
     prompt = (
@@ -960,12 +955,12 @@ def translate_text_snippet(text: str) -> dict[str, str]:
         f"Respetá los saltos de línea y devolvé ÚNICAMENTE el texto traducido, sin explicaciones ni comillas.\n\n"
         f"TEXTO:\n{raw}"
     )
-    resp = _call_gemini_with_retry(
+    resp, used_model = _generate_with_retry(
         client,
         gem_model,
         contents=prompt,
-        config={"temperature": 0.35},
+        config=types.GenerateContentConfig(temperature=0.35),
     )
     translated = (resp.text or "").strip()
     out_text = apply_replacement_rules(translated, active_replacements, "books")
-    return {"translated": out_text, "model_used": f"gemini/{gem_model}"}
+    return {"translated": out_text, "model_used": f"gemini/{used_model}"}

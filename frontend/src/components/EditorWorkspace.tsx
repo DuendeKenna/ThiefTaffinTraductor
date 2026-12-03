@@ -125,7 +125,8 @@ export const EditorWorkspace: React.FC<Props> = ({
   >([]);
   const [selectedFmRel, setSelectedFmRel] = useState('');
   const [fmInfoDraftEs, setFmInfoDraftEs] = useState('');
-  const [fmInfoSelectedEn, setFmInfoSelectedEn] = useState('');
+  const [fmInfoSelRange, setFmInfoSelRange] = useState<{ start: number; end: number; text: string } | null>(null);
+  const [fmInfoOriginalCollapsed, setFmInfoOriginalCollapsed] = useState(false);
   const [fmInfoTranslating, setFmInfoTranslating] = useState(false);
   const [fmInfoSaving, setFmInfoSaving] = useState(false);
   const fmInfoSourceRef = useRef<HTMLTextAreaElement>(null);
@@ -140,11 +141,13 @@ export const EditorWorkspace: React.FC<Props> = ({
         const keep = res.files.find((f) => f.rel_path === selectedFmRel) || res.files[0];
         setSelectedFmRel(keep.rel_path);
         setFmInfoDraftEs(keep.target_es || '');
-        setFmInfoSelectedEn('');
+        setFmInfoSelRange(null);
+        setFmInfoOriginalCollapsed(Boolean(keep.has_spanish));
       } else {
         setSelectedFmRel('');
         setFmInfoDraftEs('');
-        setFmInfoSelectedEn('');
+        setFmInfoSelRange(null);
+        setFmInfoOriginalCollapsed(false);
       }
     } catch (err: any) {
       notify(err.message || 'Error al cargar notas de la FM', 'error');
@@ -426,14 +429,15 @@ export const EditorWorkspace: React.FC<Props> = ({
         });
         const pendingSegs = pendingRes.segments || [];
 
-        // Group by file_rel_path so multi-page books stay cohesive, capped at ~24 segments per batch
-        const BATCH_LIMIT = 24;
+        // Group by file_rel_path so multi-page books stay cohesive (smaller chunks for local GGUF)
+        const BATCH_LIMIT = translationEngine === 'gguf' ? 6 : 24;
+        const SOFT_BREAK = translationEngine === 'gguf' ? 3 : 12;
         let curBatch: number[] = [];
         let lastFile = '';
         for (const seg of pendingSegs) {
           if (
             curBatch.length >= BATCH_LIMIT ||
-            (curBatch.length >= 12 && seg.file_rel_path !== lastFile)
+            (curBatch.length >= SOFT_BREAK && seg.file_rel_path !== lastFile)
           ) {
             batches.push(curBatch);
             curBatch = [];
@@ -808,13 +812,20 @@ export const EditorWorkspace: React.FC<Props> = ({
                 if (!found) return;
                 setSelectedFmRel(found.rel_path);
                 setFmInfoDraftEs(found.target_es || '');
-                setFmInfoSelectedEn('');
+                setFmInfoSelRange(null);
+                setFmInfoOriginalCollapsed(Boolean(found.has_spanish));
               };
               const handleFmSelectText = () => {
                 const el = fmInfoSourceRef.current;
                 if (!el) return;
-                const sel = el.value.substring(el.selectionStart, el.selectionEnd);
-                setFmInfoSelectedEn(sel);
+                const start = el.selectionStart;
+                const end = el.selectionEnd;
+                const sel = el.value.substring(start, end);
+                if (sel.trim()) {
+                  setFmInfoSelRange({ start, end, text: sel });
+                } else {
+                  setFmInfoSelRange(null);
+                }
               };
               const handleTranslateFmSelection = async (translateAll = false) => {
                 if (translationEngine === 'gemini' && !hasApiKey) {
@@ -823,18 +834,36 @@ export const EditorWorkspace: React.FC<Props> = ({
                 }
                 const textToTranslate = translateAll
                   ? curFile.source_en
-                  : fmInfoSelectedEn.trim();
+                  : fmInfoSelRange?.text.trim() || '';
                 if (!textToTranslate) {
-                  notify('Seleccioná primero con el mouse la parte del texto que querés traducir.', 'info');
+                  notify('Seleccioná primero con el mouse la parte del original que querés traducir.', 'info');
                   return;
                 }
                 setFmInfoTranslating(true);
                 try {
                   const res = await api.translateFmInfoSelection(projectId, textToTranslate);
-                  setFmInfoDraftEs((prev) =>
-                    translateAll || !prev.trim() ? res.translated : `${prev.trimEnd()}\n\n${res.translated}`
+                  if (translateAll) {
+                    setFmInfoDraftEs(res.translated);
+                  } else if (fmInfoSelRange) {
+                    const selRaw = fmInfoSelRange.text;
+                    const leadWs = selRaw.match(/^\s*/)?.[0] || '';
+                    const trailWs = selRaw.match(/\s*$/)?.[0] || '';
+                    const replacedChunk = `${leadWs}${res.translated.trim()}${trailWs}`;
+                    if (fmInfoDraftEs.trim() && fmInfoDraftEs.includes(selRaw)) {
+                      setFmInfoDraftEs((prev) => prev.replace(selRaw, replacedChunk));
+                    } else {
+                      const merged =
+                        curFile.source_en.slice(0, fmInfoSelRange.start) +
+                        replacedChunk +
+                        curFile.source_en.slice(fmInfoSelRange.end);
+                      setFmInfoDraftEs(merged);
+                    }
+                  }
+                  setFmInfoSelRange(null);
+                  notify(
+                    `Traducción generada con ${res.model_used} y copiada al campo editable.`,
+                    'success'
                   );
-                  notify(`Traducción generada con ${res.model_used}.`, 'success');
                 } catch (err: any) {
                   notify(err.message || 'Error al traducir selección', 'error');
                 } finally {
@@ -852,6 +881,8 @@ export const EditorWorkspace: React.FC<Props> = ({
                         : f
                     )
                   );
+                  setFmInfoOriginalCollapsed(true);
+                  setFmInfoSelRange(null);
                   notify(`Notas guardadas en ${res.saved_path}`, 'success');
                 } catch (err: any) {
                   notify(err.message || 'Error al guardar notas', 'error');
@@ -859,6 +890,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                   setFmInfoSaving(false);
                 }
               };
+              const selCount = fmInfoSelRange?.text.trim().length || 0;
               return (
                 <>
                   <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -881,7 +913,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         onClick={() => handleTranslateFmSelection(false)}
-                        disabled={fmInfoTranslating || !fmInfoSelectedEn.trim()}
+                        disabled={fmInfoTranslating || selCount === 0}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 cursor-pointer disabled:opacity-45"
                       >
                         {fmInfoTranslating ? (
@@ -889,9 +921,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                         ) : (
                           <Sparkles className="w-3.5 h-3.5" />
                         )}
-                        {fmInfoSelectedEn.trim()
-                          ? `Traducir selección (${fmInfoSelectedEn.trim().length} car.)`
-                          : 'Traducir selección'}
+                        {selCount > 0 ? `Traducir selección (${selCount} car.)` : 'Traducir selección'}
                       </button>
                       <button
                         onClick={() => handleTranslateFmSelection(true)}
@@ -911,43 +941,59 @@ export const EditorWorkspace: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
-                    <div className="flex flex-col min-h-0 bg-[#0b0d13] border border-slate-800 rounded-lg p-3 gap-2">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span className="font-semibold text-slate-200">
-                          Original ({curFile.rel_path}) — seleccioná la descripción que quieras traducir
-                        </span>
-                        {fmInfoSelectedEn.trim() && (
-                          <span className="text-amber-300 font-mono">
-                            {fmInfoSelectedEn.trim().length} car. seleccionados
+                  <div
+                    className={`flex-1 grid gap-4 min-h-0 ${
+                      fmInfoOriginalCollapsed ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'
+                    }`}
+                  >
+                    {!fmInfoOriginalCollapsed && (
+                      <div className="flex flex-col min-h-0 bg-[#0b0d13] border border-slate-800 rounded-lg p-3 gap-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span className="font-semibold text-slate-200 truncate">
+                            Original ({curFile.rel_path}) — seleccioná la descripción a traducir
                           </span>
-                        )}
+                          {selCount > 0 && (
+                            <span className="text-amber-300 font-mono shrink-0">
+                              {selCount} car. sel.
+                            </span>
+                          )}
+                        </div>
+                        <textarea
+                          ref={fmInfoSourceRef}
+                          readOnly
+                          value={curFile.source_en}
+                          onSelect={handleFmSelectText}
+                          onMouseUp={handleFmSelectText}
+                          onKeyUp={handleFmSelectText}
+                          className="flex-1 w-full bg-[#131824] border border-slate-800 rounded p-3 text-xs text-slate-200 font-mono leading-relaxed resize-none outline-none"
+                        />
                       </div>
-                      <textarea
-                        ref={fmInfoSourceRef}
-                        readOnly
-                        value={curFile.source_en}
-                        onSelect={handleFmSelectText}
-                        onMouseUp={handleFmSelectText}
-                        onKeyUp={handleFmSelectText}
-                        className="flex-1 w-full bg-[#131824] border border-slate-800 rounded p-3 text-xs text-slate-200 font-mono leading-relaxed resize-none outline-none"
-                      />
-                    </div>
+                    )}
 
                     <div className="flex flex-col min-h-0 bg-[#0b0d13] border border-slate-800 rounded-lg p-3 gap-2">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                         <span className="font-semibold text-emerald-300">
-                          Descripción / Notas en Español
+                          Descripción / Notas en Español (editable)
                         </span>
-                        <span className="font-mono text-[10px] truncate max-w-[280px]" title={curFile.saved_path}>
-                          Destino: spanish/{curFile.rel_path}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-[10px] truncate max-w-[220px]" title={curFile.saved_path}>
+                            spanish/{curFile.rel_path}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setFmInfoOriginalCollapsed((v) => !v)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            {fmInfoOriginalCollapsed ? 'Mostrar original EN' : 'Ocultar original EN'}
+                          </button>
+                        </div>
                       </div>
                       <textarea
                         value={fmInfoDraftEs}
                         onChange={(e) => setFmInfoDraftEs(e.target.value)}
-                        placeholder="Seleccioná un fragmento a la izquierda y tocá 'Traducir selección', o escribí acá la descripción/notas traducidas..."
-                        className="flex-1 w-full bg-[#131824] border border-slate-700 focus:border-amber-500/60 rounded p-3 text-xs text-slate-100 leading-relaxed resize-none outline-none"
+                        placeholder="Seleccioná la parte descriptiva del original a la izquierda y tocá 'Traducir selección' — se copiará todo el archivo acá con esa parte traducida para editar y guardar."
+                        className="flex-1 w-full bg-[#131824] border border-slate-700 focus:border-amber-500/60 rounded p-3 text-xs text-slate-100 font-mono leading-relaxed resize-none outline-none"
                       />
                     </div>
                   </div>
