@@ -30,8 +30,10 @@ from .db import (
     get_faction_registers,
     get_settings,
     get_style_guide_markdown,
+    update_settings,
     utc_now_iso,
 )
+from .flores200 import FLORES_200_BY_CODE, FLORES_200_CATALOG
 from .fm_manager import propagate_template_group
 from .gemini_service import _gather_lore_and_memory_context
 from .logger import log_error
@@ -99,6 +101,68 @@ LANGUAGE_OPTIONS: list[dict[str, str]] = [
 ]
 
 _LANG_BY_CODE = {item["code"]: item for item in LANGUAGE_OPTIONS}
+
+
+def _read_custom_lang_codes(settings: dict[str, str] | None = None) -> list[str]:
+    cfg = settings if settings is not None else get_settings()
+    raw = (cfg.get("custom_languages") or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip() in FLORES_200_BY_CODE]
+    except Exception:
+        pass
+    return []
+
+
+def get_available_languages(settings: dict[str, str] | None = None) -> list[dict[str, str]]:
+    """Return the 9 curated languages plus any Flores-200 languages added by the user."""
+    out = [dict(item, is_default=True) for item in LANGUAGE_OPTIONS]
+    seen = {item["code"] for item in LANGUAGE_OPTIONS}
+    for code in _read_custom_lang_codes(settings):
+        if code in seen:
+            continue
+        entry = FLORES_200_BY_CODE.get(code)
+        if entry:
+            out.append(dict(entry, is_default=False))
+            seen.add(code)
+    return out
+
+
+def get_flores_catalog(settings: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Return the full +200 Flores-200 catalog marking which ones are already in the dropdown."""
+    avail_codes = {item["code"] for item in get_available_languages(settings)}
+    return [
+        {**item, "added": item["code"] in avail_codes}
+        for item in FLORES_200_CATALOG
+    ]
+
+
+def add_custom_language(code: str) -> list[dict[str, str]]:
+    """Add a Flores-200 language code to the persisted user list and return updated available languages."""
+    clean = (code or "").strip()
+    if clean not in FLORES_200_BY_CODE:
+        raise ValueError(f"Código de idioma desconocido: {code}")
+    if clean not in _LANG_BY_CODE:
+        codes = _read_custom_lang_codes()
+        if clean not in codes:
+            codes.append(clean)
+            update_settings({"custom_languages": json.dumps(codes, ensure_ascii=False)})
+    return get_available_languages()
+
+
+def remove_custom_language(code: str) -> list[dict[str, str]]:
+    """Remove a user-added language (default 9 cannot be removed)."""
+    clean = (code or "").strip()
+    codes = [c for c in _read_custom_lang_codes() if c != clean]
+    update_settings({"custom_languages": json.dumps(codes, ensure_ascii=False)})
+    return get_available_languages()
+
+
+def get_language_entry(code: str, fallback: dict[str, str]) -> dict[str, str]:
+    return _LANG_BY_CODE.get(code) or FLORES_200_BY_CODE.get(code) or fallback
 
 MODEL_CATALOG: list[dict[str, Any]] = [
     {
@@ -256,7 +320,7 @@ def get_models_catalog_state() -> dict[str, Any]:
         "local_model_id": settings.get("local_model_id", "nllb-600m"),
         "source_lang": settings.get("source_lang", "eng_Latn"),
         "target_lang": settings.get("target_lang", "spa_Latn_AR"),
-        "languages": LANGUAGE_OPTIONS,
+        "languages": get_available_languages(settings),
         "models": items,
     }
 
@@ -530,8 +594,8 @@ def translate_segments_nllb(
 ) -> dict[str, Any]:
     """Translate segments offline with Meta NLLB-200 (CTranslate2 int8) preserving line breaks and Lore rules."""
     translator, sp = _get_nllb_runner(model_id)
-    src_nllb = _LANG_BY_CODE.get(source_lang, LANGUAGE_OPTIONS[0])["nllb_code"]
-    tgt_nllb = _LANG_BY_CODE.get(target_lang, LANGUAGE_OPTIONS[1])["nllb_code"]
+    src_nllb = get_language_entry(source_lang, LANGUAGE_OPTIONS[0])["nllb_code"]
+    tgt_nllb = get_language_entry(target_lang, LANGUAGE_OPTIONS[1])["nllb_code"]
 
     conn = get_conn()
     try:
@@ -711,8 +775,8 @@ def translate_segments_gguf(
 ) -> dict[str, Any]:
     """Translate segments offline with local GGUF LLM (Qwen 2.5 / Gemma 3) using Style Guide + Lore Glossary."""
     _ensure_llama_server_running(model_id)
-    src_label = _LANG_BY_CODE.get(source_lang, LANGUAGE_OPTIONS[0])["prompt"]
-    tgt_info = _LANG_BY_CODE.get(target_lang, LANGUAGE_OPTIONS[1])
+    src_label = get_language_entry(source_lang, LANGUAGE_OPTIONS[0])["prompt"]
+    tgt_info = get_language_entry(target_lang, LANGUAGE_OPTIONS[1])
     tgt_label = tgt_info["prompt"]
 
     conn = get_conn()

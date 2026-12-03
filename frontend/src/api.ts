@@ -5,6 +5,7 @@ import type {
   CorrectionItem,
   DiscoveredFM,
   GlossaryTerm,
+  LanguageOption,
   MediaAsset,
   MediaCue,
   ModelsCatalogState,
@@ -364,5 +365,19 @@ export const api = {
     requestJson<{ ok: boolean; path: string }>('/api/files/open', {
       method: 'POST',
       body: JSON.stringify({ path, mode }),
+    }),
+
+  listLanguageCatalog: () =>
+    requestJson<{ catalog: LanguageOption[] }>('/api/languages/catalog'),
+
+  addLanguage: (code: string) =>
+    requestJson<{ languages: LanguageOption[] }>('/api/languages/add', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  removeLanguage: (code: string) =>
+    requestJson<{ languages: LanguageOption[] }>(`/api/languages/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
     }),
 };

@@ -187,6 +187,8 @@ export interface LanguageOption {
   nllb_code: string;
   label: string;
   prompt: string;
+  is_default?: boolean;
+  added?: boolean;
 }
 
 export interface ModelDownloadProgress {

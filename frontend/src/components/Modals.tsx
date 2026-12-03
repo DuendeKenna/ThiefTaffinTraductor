@@ -7,7 +7,9 @@ import {
   FolderOpen,
   KeyRound,
   Loader2,
+  Plus,
   RotateCcw,
+  Search,
   ShieldCheck,
   Trash2,
   X,
@@ -16,6 +18,7 @@ import { api } from '../api';
 import type {
   BaseGameEntry,
   DiscoveredFM,
+  LanguageOption,
   ModelsCatalogState,
   ProjectSummary,
   ValidationIssue,
@@ -61,6 +64,9 @@ export const SettingsModal: React.FC<{
   const [sourceLang, setSourceLang] = useState(initialSourceLang);
   const [targetLang, setTargetLang] = useState(initialTargetLang);
   const [modelsState, setModelsState] = useState<ModelsCatalogState | null>(null);
+  const [langPickerTarget, setLangPickerTarget] = useState<null | 'source' | 'target' | 'any'>(null);
+  const [langCatalog, setLangCatalog] = useState<LanguageOption[]>([]);
+  const [langSearch, setLangSearch] = useState('');
   const [mxpackPath, setMxpackPath] = useState(initialMxpackPath);
   const [angelloaderDir, setAngelloaderDir] = useState(initialAngelloaderDir || '');
   const [thief1Dir, setThief1Dir] = useState(initialThief1Dir || '');
@@ -88,6 +94,8 @@ export const SettingsModal: React.FC<{
     if (open) {
       api.getMediaCacheStats().then(setCacheStats).catch(() => {});
       refreshModels();
+      setLangPickerTarget(null);
+      setLangSearch('');
     }
   }, [
     initialModel,
@@ -181,6 +189,66 @@ export const SettingsModal: React.FC<{
     }
   };
 
+  const openLanguagePicker = async (forSide: 'source' | 'target' | 'any') => {
+    setLangPickerTarget(forSide);
+    setLangSearch('');
+    if (langCatalog.length === 0) {
+      try {
+        const res = await api.listLanguageCatalog();
+        setLangCatalog(res.catalog || []);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleAddLanguage = async (lang: LanguageOption) => {
+    try {
+      const res = await api.addLanguage(lang.code);
+      setModelsState((prev) => (prev ? { ...prev, languages: res.languages } : prev));
+      setLangCatalog((prev) =>
+        prev.map((item) => (item.code === lang.code ? { ...item, added: true } : item))
+      );
+      if (langPickerTarget === 'source') setSourceLang(lang.code);
+      else if (langPickerTarget === 'target') setTargetLang(lang.code);
+      setLangPickerTarget(null);
+      notify(`Idioma "${lang.label}" agregado a la lista.`, 'success');
+    } catch (err: any) {
+      notify(err.message || 'No se pudo agregar el idioma', 'error');
+    }
+  };
+
+  const handleRemoveLanguage = async (code: string) => {
+    try {
+      const res = await api.removeLanguage(code);
+      setModelsState((prev) => (prev ? { ...prev, languages: res.languages } : prev));
+      setLangCatalog((prev) =>
+        prev.map((item) => (item.code === code ? { ...item, added: false } : item))
+      );
+      if (sourceLang === code) setSourceLang('eng_Latn');
+      if (targetLang === code) setTargetLang('spa_Latn_AR');
+      notify('Idioma quitado de la lista.', 'info');
+    } catch (err: any) {
+      notify(err.message || 'No se pudo quitar el idioma', 'error');
+    }
+  };
+
+  const normalizeSearch = (txt: string) =>
+    txt
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const filteredCatalog = langCatalog.filter((item) => {
+    if (!langSearch.trim()) return true;
+    const q = normalizeSearch(langSearch.trim());
+    return (
+      normalizeSearch(item.label).includes(q) ||
+      normalizeSearch(item.prompt).includes(q) ||
+      normalizeSearch(item.code).includes(q)
+    );
+  });
+
   const langOptions = modelsState?.languages?.length
     ? modelsState.languages
     : [
@@ -223,12 +291,15 @@ export const SettingsModal: React.FC<{
               </select>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+              <div className="md:col-span-5">
                 <label className="block text-slate-300 font-medium mb-1">Idioma Origen</label>
                 <select
                   value={sourceLang}
-                  onChange={(e) => setSourceLang(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value === '__add__') openLanguagePicker('source');
+                    else setSourceLang(e.target.value);
+                  }}
                   className="w-full bg-[#131824] border border-slate-700 rounded px-3 py-2 text-slate-100"
                 >
                   {langOptions.map((l) => (
@@ -236,13 +307,17 @@ export const SettingsModal: React.FC<{
                       {l.label}
                     </option>
                   ))}
+                  <option value="__add__">+ Buscar otro idioma (+200)...</option>
                 </select>
               </div>
-              <div>
+              <div className="md:col-span-6">
                 <label className="block text-slate-300 font-medium mb-1">Idioma Destino</label>
                 <select
                   value={targetLang}
-                  onChange={(e) => setTargetLang(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value === '__add__') openLanguagePicker('target');
+                    else setTargetLang(e.target.value);
+                  }}
                   className="w-full bg-[#131824] border border-slate-700 rounded px-3 py-2 text-slate-100"
                 >
                   {langOptions.map((l) => (
@@ -250,9 +325,118 @@ export const SettingsModal: React.FC<{
                       {l.label}
                     </option>
                   ))}
+                  <option value="__add__">+ Buscar otro idioma (+200)...</option>
                 </select>
               </div>
+              <div className="md:col-span-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() =>
+                    langPickerTarget ? setLangPickerTarget(null) : openLanguagePicker('any')
+                  }
+                  title="Buscar y agregar otro idioma (+200 de NLLB-200)"
+                  className={`w-full md:w-9 h-[34px] rounded border flex items-center justify-center cursor-pointer transition ${
+                    langPickerTarget
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-slate-700'
+                  }`}
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
             </div>
+
+            {langPickerTarget && (
+              <div className="mt-2 bg-[#131824] border border-amber-500/40 rounded-lg p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
+                    <Search className="w-3.5 h-3.5" />
+                    Agregar idioma a la lista ({langCatalog.length || 200}+ idiomas Flores-200)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLangPickerTarget(null)}
+                    className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  autoFocus
+                  value={langSearch}
+                  onChange={(e) => setLangSearch(e.target.value)}
+                  placeholder="Buscar por nombre o código (ej: japonés, checo, español españa, jpn_Jpan)..."
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-2.5 py-1.5 text-slate-100 text-xs"
+                />
+                <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/70 border border-slate-800 rounded bg-[#0b0d13]">
+                  {filteredCatalog.length === 0 ? (
+                    <div className="p-3 text-center text-slate-500 text-[11px]">
+                      No se encontraron idiomas para &quot;{langSearch}&quot;.
+                    </div>
+                  ) : (
+                    filteredCatalog.slice(0, 60).map((item) => {
+                      const isAdded =
+                        item.added || langOptions.some((opt) => opt.code === item.code);
+                      const isDefault = langOptions.find((opt) => opt.code === item.code)?.is_default;
+                      return (
+                        <div
+                          key={item.code}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-slate-800/50"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-slate-100 font-medium">{item.label}</span>
+                            <span className="ml-2 text-[10px] font-mono text-slate-500">
+                              {item.code}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isAdded ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (langPickerTarget === 'source') setSourceLang(item.code);
+                                    else if (langPickerTarget === 'target') setTargetLang(item.code);
+                                    setLangPickerTarget(null);
+                                  }}
+                                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-pointer"
+                                >
+                                  Agregado ✓
+                                </button>
+                                {!isDefault && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveLanguage(item.code)}
+                                    title="Quitar de la lista"
+                                    className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                                  >
+                                    Quitar
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAddLanguage(item)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" /> Agregar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                {filteredCatalog.length > 60 && (
+                  <div className="text-[10px] text-slate-500 text-right">
+                    Mostrando primeros 60 de {filteredCatalog.length} resultados — escribí para filtrar.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {engine === 'gemini' ? (

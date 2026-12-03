@@ -58,8 +58,11 @@ from .gemini_service import (
 )
 from .local_dict import resolve_simple_segments_locally
 from .local_models import (
+    add_custom_language,
     delete_local_model,
+    get_flores_catalog,
     get_models_catalog_state,
+    remove_custom_language,
     start_model_download,
     translate_segments_gguf,
     translate_segments_nllb,
@@ -153,6 +156,10 @@ class SettingsUpdateReq(BaseModel):
 class TestGeminiReq(BaseModel):
     api_key: str = ""
     model: str = ""
+
+
+class AddLanguageReq(BaseModel):
+    code: str
 
 
 class ImportFMReq(BaseModel):
@@ -327,6 +334,24 @@ def api_delete_model(model_id: str):
         return delete_local_model(model_id)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/languages/catalog")
+def api_list_flores_catalog():
+    return {"catalog": get_flores_catalog()}
+
+
+@app.post("/api/languages/add")
+def api_add_custom_language(req: AddLanguageReq):
+    try:
+        return {"languages": add_custom_language(req.code)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/languages/{code}")
+def api_remove_custom_language(code: str):
+    return {"languages": remove_custom_language(code)}
 
 
 # ==============================================================================
