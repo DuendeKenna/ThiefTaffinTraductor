@@ -19,7 +19,7 @@
 
 ```bash
 # 1. Clonar tu fork
-git clone https://github.com/DuendeKenna/ThiefTaffinTraductor-.git
+git clone https://github.com/DuendeKenna/ThiefTaffinTraductor.git
 cd ThiefTaffinTraductor
 
 # 2. Backend (Python 3.10+)

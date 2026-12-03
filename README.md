@@ -4,7 +4,7 @@
 [![Version](https://img.shields.io/badge/Versi%C3%B3n-0.1.0--alpha.1-amber.svg)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/OS-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)](#cómo-ejecutarlo-según-tu-sistema-operativo)
-[![Releases](https://img.shields.io/github/v/release/DuendeKenna/ThiefTaffinTraductor-?include_prereleases&label=Descargas)](https://github.com/DuendeKenna/ThiefTaffinTraductor-/releases)
+[![Releases](https://img.shields.io/github/v/release/DuendeKenna/ThiefTaffinTraductor?include_prereleases&label=Descargas)](https://github.com/DuendeKenna/ThiefTaffinTraductor/releases)
 
 > **Estado del proyecto:** `TTT` se encuentra actualmente en **desarrollo Alpha** (`v0.1.0-alpha.1`). Es completamente funcional para traducir Fan Missions y campañas base, pero la interfaz, los flujos y los formatos pueden seguir evolucionando entre versiones.
 
@@ -40,7 +40,7 @@
 
 ### Opción A — Binario Standalone (Recomendada, sin instalar Python ni Node.js)
 
-Descargá el ejecutable para tu sistema desde **[Releases](https://github.com/DuendeKenna/ThiefTaffinTraductor-/releases)** (o compilalo con `python build_binary.py`):
+Descargá el ejecutable para tu sistema desde **[Releases](https://github.com/DuendeKenna/ThiefTaffinTraductor/releases)** (o compilalo con `python build_binary.py`):
 
 - **Windows**: doble clic en **`TTT.exe`**
 - **Linux / macOS**:
@@ -57,8 +57,8 @@ El binario es **100 % portable**: crea su carpeta `data/` al lado del ejecutable
 Requisitos: **Python 3.10+** y **Node.js 18+** (solo para compilar `frontend/dist` la primera vez).
 
 ```bash
-git clone https://github.com/DuendeKenna/ThiefTaffinTraductor-.git
-cd ThiefTaffinTraductor-
+git clone https://github.com/DuendeKenna/ThiefTaffinTraductor.git
+cd ThiefTaffinTraductor
 ```
 
 Iniciá según tu sistema:

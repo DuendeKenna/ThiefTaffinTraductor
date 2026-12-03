@@ -25,10 +25,10 @@ from .db import BUNDLE_DIR, ROOT_DIR, get_settings, resolve_angelloader_dir
 from .local_models import translate_text_snippet
 
 REPO_RAW_SPANISH_URL = (
-    "https://raw.githubusercontent.com/DuendeKenna/ThiefTaffinTraductor-/main/angelloader/Spanish.ini"
+    "https://raw.githubusercontent.com/DuendeKenna/ThiefTaffinTraductor/main/angelloader/Spanish.ini"
 )
 REPO_RAW_ENGLISH_REF_URL = (
-    "https://raw.githubusercontent.com/DuendeKenna/ThiefTaffinTraductor-/main/angelloader/English.ref.ini"
+    "https://raw.githubusercontent.com/DuendeKenna/ThiefTaffinTraductor/main/angelloader/English.ref.ini"
 )
 
 
