@@ -7,6 +7,7 @@ import type {
   GlossaryTerm,
   MediaAsset,
   MediaCue,
+  ModelsCatalogState,
   ProjectSummary,
   ReplacementRule,
   ReviewFlag,
@@ -47,6 +48,19 @@ export const api = {
       '/api/settings/test-gemini',
       { method: 'POST', body: JSON.stringify({ api_key: apiKey, model }) }
     ),
+
+  listModels: () => requestJson<ModelsCatalogState>('/api/models'),
+
+  downloadModel: (modelId: string) =>
+    requestJson<{ ok: boolean; started?: boolean; already_running?: boolean }>(
+      `/api/models/${encodeURIComponent(modelId)}/download`,
+      { method: 'POST' }
+    ),
+
+  deleteModel: (modelId: string) =>
+    requestJson<{ ok: boolean }>(`/api/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+    }),
 
   discoverFMs: () =>
     requestJson<{ angelloader_found?: boolean; base_games: BaseGameEntry[]; fms: DiscoveredFM[] }>(

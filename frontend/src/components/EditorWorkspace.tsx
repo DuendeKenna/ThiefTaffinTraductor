@@ -26,6 +26,7 @@ interface Props {
   registers: Record<string, { label: string; guidance: string }>;
   replacementRules: ReplacementRule[];
   hasApiKey: boolean;
+  translationEngine?: 'gemini' | 'nllb' | 'gguf';
   onProjectMutated: () => void;
   onOpenSettings: () => void;
   onQuickAddGlossary: (termEn: string, termEs?: string) => void;
@@ -49,6 +50,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   registers,
   replacementRules,
   hasApiKey,
+  translationEngine = 'gemini',
   onProjectMutated,
   onOpenSettings,
   onQuickAddGlossary,
@@ -57,6 +59,13 @@ export const EditorWorkspace: React.FC<Props> = ({
   onReplacementRulesChanged,
   notify,
 }) => {
+  const engineLabel =
+    translationEngine === 'nllb'
+      ? 'NLLB-200 Local'
+      : translationEngine === 'gguf'
+      ? 'LLM Local (GGUF)'
+      : 'Gemini';
+
   const [segments, setSegments] = useState<Segment[]>([]);
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
@@ -338,7 +347,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   };
 
   const handleTranslateCurrentFileOrBatch = async (mode: 'file' | 'category' | 'all_pending') => {
-    if (!hasApiKey) {
+    if (translationEngine === 'gemini' && !hasApiKey) {
       onOpenSettings();
       return;
     }
@@ -396,7 +405,7 @@ export const EditorWorkspace: React.FC<Props> = ({
       if (batches.length === 0) {
         setTranslateModal({
           phase: 'success',
-          title: 'Sin pendientes para Gemini',
+          title: `Sin pendientes para ${engineLabel}`,
           detail:
             localResolved > 0
               ? `El Diccionario Local resolvió ${localResolved} textos simples sin necesidad de gastar IA.`
@@ -437,7 +446,7 @@ export const EditorWorkspace: React.FC<Props> = ({
         const remaining = batches.length - i;
         setTranslateModal({
           phase: 'running',
-          title: `Traduciendo con Gemini — Lote ${i + 1} de ${batches.length}`,
+          title: `Traduciendo con ${engineLabel} — Lote ${i + 1} de ${batches.length}`,
           detail: `${scopeLabel} • Faltan ${remaining} ${remaining === 1 ? 'lote' : 'lotes'} (${batches[i].length} textos en este lote).`,
           batchCurrent: i + 1,
           batchTotal: batches.length,
@@ -726,10 +735,10 @@ export const EditorWorkspace: React.FC<Props> = ({
           >
             <Sparkles className="w-3.5 h-3.5" />
             {translating
-              ? 'Traduciendo con Gemini...'
+              ? `Traduciendo con ${engineLabel}...`
               : category
               ? 'Traducir pendientes de categoría'
-              : 'Traducir pendientes con Gemini'}
+              : `Traducir pendientes con ${engineLabel}`}
           </button>
         </div>
       </div>
@@ -827,7 +836,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                     <Wand2 className="w-3.5 h-3.5" />
                     {fileSiblings.length > 1
                       ? `Traducir archivo completo (${fileSiblings.length} págs.)`
-                      : 'Traducir con Gemini'}
+                      : `Traducir con ${engineLabel}`}
                   </button>
 
                   <button
@@ -1370,7 +1379,7 @@ export const EditorWorkspace: React.FC<Props> = ({
             {translateModal.stats && (
               <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 grid grid-cols-2 gap-2 text-xs">
                 <div>
-                  <span className="text-slate-400">Traducidos (Gemini): </span>
+                  <span className="text-slate-400">Traducidos ({engineLabel}): </span>
                   <strong className="text-emerald-300">{translateModal.stats.translated}</strong>
                 </div>
                 <div>

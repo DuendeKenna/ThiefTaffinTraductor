@@ -37,6 +37,7 @@ DB_PATH = DATA_DIR / "thief_translator.sqlite3"
 STYLE_GUIDE_MD_PATH = DATA_DIR / "guia_estilo_argentina.md"
 MEDIA_CACHE_DIR = DATA_DIR / "media_cache"
 EXPORTS_DIR = DATA_DIR / "exports"
+MODELS_DIR = DATA_DIR / "models"
 
 def _detect_default_mxpack_path() -> str:
     # Si TTT.exe corre desde <MXPack>\ArgenTafferTweaks\Traductor\TTT.exe
@@ -244,6 +245,7 @@ def get_conn() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
@@ -401,6 +403,10 @@ def init_db() -> None:
             "t2_fms_dir": "",
             "gemini_api_key": os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "",
             "gemini_model": "gemini-2.5-flash",
+            "translation_engine": "gemini",
+            "local_model_id": "nllb-600m",
+            "source_lang": "eng_Latn",
+            "target_lang": "spa_Latn_AR",
             "overlay_active_paths": "true",
             "export_subfolder_name": "_TraduExport",
             "export_custom_path": "",

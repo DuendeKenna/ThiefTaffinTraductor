@@ -182,6 +182,45 @@ export interface TranslationModsState {
   fm_mods: TranslationModItem[];
 }
 
+export interface LanguageOption {
+  code: string;
+  nllb_code: string;
+  label: string;
+  prompt: string;
+}
+
+export interface ModelDownloadProgress {
+  status: 'downloading' | 'done' | 'error';
+  percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  current_file: string;
+  error: string;
+}
+
+export interface LocalModelEntry {
+  id: string;
+  engine: 'nllb' | 'gguf';
+  name: string;
+  size_label: string;
+  description: string;
+  installed: boolean;
+  disk_bytes: number;
+  active: boolean;
+  download?: ModelDownloadProgress | null;
+}
+
+export interface ModelsCatalogState {
+  models_dir: string;
+  llama_runtime_installed: boolean;
+  translation_engine: 'gemini' | 'nllb' | 'gguf';
+  local_model_id: string;
+  source_lang: string;
+  target_lang: string;
+  languages: LanguageOption[];
+  models: LocalModelEntry[];
+}
+
 export interface BootstrapResponse {
   settings: {
     mxpack_path: string;
@@ -191,6 +230,10 @@ export interface BootstrapResponse {
     t1_fms_dir?: string;
     t2_fms_dir?: string;
     gemini_model: string;
+    translation_engine?: 'gemini' | 'nllb' | 'gguf';
+    local_model_id?: string;
+    source_lang?: string;
+    target_lang?: string;
     overlay_active_paths: string;
     export_subfolder_name?: string;
     export_custom_path?: string;

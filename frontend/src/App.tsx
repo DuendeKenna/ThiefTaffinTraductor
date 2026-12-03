@@ -384,9 +384,15 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setShowSettings(true)}
-            title={boot.settings.has_api_key ? 'Configuración y API Gemini OK' : 'Configurar API Key y carpetas'}
+            title={
+              (boot.settings.translation_engine || 'gemini') !== 'gemini'
+                ? 'Configuración (Motor Local / Carpetas)'
+                : boot.settings.has_api_key
+                ? 'Configuración y API Gemini OK'
+                : 'Configurar API Key o Motor Local'
+            }
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer ${
-              boot.settings.has_api_key
+              (boot.settings.translation_engine || 'gemini') !== 'gemini' || boot.settings.has_api_key
                 ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700'
                 : 'bg-rose-500/20 text-rose-200 border-rose-500/40 animate-pulse'
             }`}
@@ -405,6 +411,7 @@ export const App: React.FC = () => {
             registers={boot.registers}
             replacementRules={replacementRules}
             hasApiKey={boot.settings.has_api_key}
+            translationEngine={boot.settings.translation_engine || 'gemini'}
             onProjectMutated={refreshActiveProject}
             onOpenSettings={() => setShowSettings(true)}
             onQuickAddGlossary={handleQuickAddGlossary}
@@ -466,6 +473,10 @@ export const App: React.FC = () => {
         initialThief1Dir={boot.settings.thief1_dir || ''}
         initialThief2Dir={boot.settings.thief2_dir || ''}
         initialModel={boot.settings.gemini_model}
+        initialEngine={boot.settings.translation_engine || 'gemini'}
+        initialLocalModelId={boot.settings.local_model_id || 'nllb-600m'}
+        initialSourceLang={boot.settings.source_lang || 'eng_Latn'}
+        initialTargetLang={boot.settings.target_lang || 'spa_Latn_AR'}
         keyPreview={boot.settings.gemini_api_key_preview}
         onSaved={loadBootstrap}
         notify={notify}

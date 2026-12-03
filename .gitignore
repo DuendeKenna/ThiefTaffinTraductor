@@ -6,6 +6,7 @@ data/errors.log
 data/media_cache/
 data/unpacked_fms/
 data/exports/
+data/models/
 .env
 .env.*
 

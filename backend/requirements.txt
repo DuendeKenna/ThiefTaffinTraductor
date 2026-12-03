@@ -4,3 +4,5 @@ google-genai>=1.0.0
 python-multipart>=0.0.9
 python-dotenv>=1.0.0
 imageio-ffmpeg>=0.5.0
+ctranslate2>=4.4.0
+sentencepiece>=0.2.0

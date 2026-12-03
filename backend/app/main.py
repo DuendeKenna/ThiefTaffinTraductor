@@ -57,6 +57,13 @@ from .gemini_service import (
     transcribe_and_translate_media,
 )
 from .local_dict import resolve_simple_segments_locally
+from .local_models import (
+    delete_local_model,
+    get_models_catalog_state,
+    start_model_download,
+    translate_segments_gguf,
+    translate_segments_nllb,
+)
 from .logger import ERROR_LOG_PATH, clear_error_log, log_error, read_error_log
 from .mod_manager import (
     auto_sync_project_mod,
@@ -134,6 +141,10 @@ class SettingsUpdateReq(BaseModel):
     t2_fms_dir: str | None = None
     gemini_api_key: str | None = None
     gemini_model: str | None = None
+    translation_engine: str | None = None
+    local_model_id: str | None = None
+    source_lang: str | None = None
+    target_lang: str | None = None
     overlay_active_paths: str | None = None
     export_subfolder_name: str | None = None
     export_custom_path: str | None = None
@@ -294,6 +305,28 @@ def api_update_settings(req: SettingsUpdateReq):
 @app.post("/api/settings/test-gemini")
 def api_test_gemini(req: TestGeminiReq):
     return test_gemini_connection(api_key_override=req.api_key, model_override=req.model)
+
+
+@app.get("/api/models")
+def api_list_models():
+    return get_models_catalog_state()
+
+
+@app.post("/api/models/{model_id}/download")
+def api_download_model(model_id: str):
+    try:
+        return start_model_download(model_id)
+    except Exception as exc:
+        log_error("api_download_model", exc, {"model_id": model_id})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/models/{model_id}")
+def api_delete_model(model_id: str):
+    try:
+        return delete_local_model(model_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ==============================================================================
@@ -629,13 +662,42 @@ def api_translate_project(project_id: int, req: TranslateReq):
             )
             local_resolved = loc["resolved_count"]
 
-        res = translate_segments_cohesive(
-            project_id=project_id,
-            segment_ids=req.segment_ids,
-            category=req.category,
-            only_pending=req.only_pending,
-            max_segments=req.max_segments,
-        )
+        settings = get_settings()
+        engine = (settings.get("translation_engine") or "gemini").strip().lower()
+        local_model_id = (settings.get("local_model_id") or "nllb-600m").strip()
+        src_lang = (settings.get("source_lang") or "eng_Latn").strip()
+        tgt_lang = (settings.get("target_lang") or "spa_Latn_AR").strip()
+
+        if engine == "nllb":
+            res = translate_segments_nllb(
+                project_id=project_id,
+                segment_ids=req.segment_ids,
+                category=req.category,
+                only_pending=req.only_pending,
+                max_segments=req.max_segments,
+                model_id=local_model_id,
+                source_lang=src_lang,
+                target_lang=tgt_lang,
+            )
+        elif engine == "gguf":
+            res = translate_segments_gguf(
+                project_id=project_id,
+                segment_ids=req.segment_ids,
+                category=req.category,
+                only_pending=req.only_pending,
+                max_segments=req.max_segments,
+                model_id=local_model_id,
+                source_lang=src_lang,
+                target_lang=tgt_lang,
+            )
+        else:
+            res = translate_segments_cohesive(
+                project_id=project_id,
+                segment_ids=req.segment_ids,
+                category=req.category,
+                only_pending=req.only_pending,
+                max_segments=req.max_segments,
+            )
         auto_sync_project_mod(project_id)
         return {
             "ok": True,

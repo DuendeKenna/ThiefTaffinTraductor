@@ -6,14 +6,17 @@ import {
   Download,
   FolderOpen,
   KeyRound,
+  Loader2,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
   BaseGameEntry,
   DiscoveredFM,
+  ModelsCatalogState,
   ProjectSummary,
   ValidationIssue,
 } from '../types';
@@ -28,6 +31,10 @@ export const SettingsModal: React.FC<{
   initialThief1Dir: string;
   initialThief2Dir: string;
   initialModel: string;
+  initialEngine?: 'gemini' | 'nllb' | 'gguf';
+  initialLocalModelId?: string;
+  initialSourceLang?: string;
+  initialTargetLang?: string;
   keyPreview: string;
   onSaved: () => void;
   notify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
@@ -39,12 +46,21 @@ export const SettingsModal: React.FC<{
   initialThief1Dir,
   initialThief2Dir,
   initialModel,
+  initialEngine = 'gemini',
+  initialLocalModelId = 'nllb-600m',
+  initialSourceLang = 'eng_Latn',
+  initialTargetLang = 'spa_Latn_AR',
   keyPreview,
   onSaved,
   notify,
 }) => {
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(initialModel || 'gemini-2.5-flash');
+  const [engine, setEngine] = useState<'gemini' | 'nllb' | 'gguf'>(initialEngine);
+  const [localModelId, setLocalModelId] = useState(initialLocalModelId);
+  const [sourceLang, setSourceLang] = useState(initialSourceLang);
+  const [targetLang, setTargetLang] = useState(initialTargetLang);
+  const [modelsState, setModelsState] = useState<ModelsCatalogState | null>(null);
   const [mxpackPath, setMxpackPath] = useState(initialMxpackPath);
   const [angelloaderDir, setAngelloaderDir] = useState(initialAngelloaderDir || '');
   const [thief1Dir, setThief1Dir] = useState(initialThief1Dir || '');
@@ -55,23 +71,56 @@ export const SettingsModal: React.FC<{
     null
   );
 
+  const refreshModels = () => {
+    api.listModels().then(setModelsState).catch(() => {});
+  };
+
   useEffect(() => {
     setModel(initialModel || 'gemini-2.5-flash');
+    setEngine(initialEngine || 'gemini');
+    setLocalModelId(initialLocalModelId || 'nllb-600m');
+    setSourceLang(initialSourceLang || 'eng_Latn');
+    setTargetLang(initialTargetLang || 'spa_Latn_AR');
     setMxpackPath(initialMxpackPath);
     setAngelloaderDir(initialAngelloaderDir || '');
     setThief1Dir(initialThief1Dir || '');
     setThief2Dir(initialThief2Dir || '');
     if (open) {
       api.getMediaCacheStats().then(setCacheStats).catch(() => {});
+      refreshModels();
     }
   }, [
     initialModel,
+    initialEngine,
+    initialLocalModelId,
+    initialSourceLang,
+    initialTargetLang,
     initialMxpackPath,
     initialAngelloaderDir,
     initialThief1Dir,
     initialThief2Dir,
     open,
   ]);
+
+  const anyDownloading = Boolean(
+    modelsState?.models.some((m) => m.download?.status === 'downloading')
+  );
+
+  useEffect(() => {
+    if (!open || !anyDownloading) return;
+    const t = setInterval(refreshModels, 1000);
+    return () => clearInterval(t);
+  }, [open, anyDownloading]);
+
+  // Keep localModelId synced to a valid model of the selected engine if user switches between nllb/gguf
+  useEffect(() => {
+    if (engine === 'gemini' || !modelsState) return;
+    const matching = modelsState.models.filter((m) => m.engine === engine);
+    if (matching.length > 0 && !matching.some((m) => m.id === localModelId)) {
+      const firstInstalled = matching.find((m) => m.installed);
+      setLocalModelId((firstInstalled || matching[0]).id);
+    }
+  }, [engine, modelsState, localModelId]);
 
   if (!open) return null;
 
@@ -94,6 +143,10 @@ export const SettingsModal: React.FC<{
 
   const handleSave = async () => {
     const payload: Record<string, string> = {
+      translation_engine: engine,
+      local_model_id: localModelId,
+      source_lang: sourceLang,
+      target_lang: targetLang,
       gemini_model: model,
       mxpack_path: mxpackPath.trim(),
       angelloader_dir: angelloaderDir.trim(),
@@ -107,12 +160,47 @@ export const SettingsModal: React.FC<{
     onClose();
   };
 
+  const handleDownloadModel = async (modelId: string) => {
+    try {
+      await api.downloadModel(modelId);
+      setLocalModelId(modelId);
+      refreshModels();
+      notify('Descarga iniciada en segundo plano.', 'info');
+    } catch (err: any) {
+      notify(err.message || 'No se pudo iniciar la descarga', 'error');
+    }
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    try {
+      await api.deleteModel(modelId);
+      refreshModels();
+      notify('Modelo local eliminado de disco.', 'success');
+    } catch (err: any) {
+      notify(err.message || 'No se pudo borrar el modelo', 'error');
+    }
+  };
+
+  const langOptions = modelsState?.languages?.length
+    ? modelsState.languages
+    : [
+        { code: 'eng_Latn', nllb_code: 'eng_Latn', label: 'Inglés (English)', prompt: 'Inglés' },
+        {
+          code: 'spa_Latn_AR',
+          nllb_code: 'spa_Latn',
+          label: 'Español Argentino (Voseo ES-AR)',
+          prompt: 'Español Argentino',
+        },
+      ];
+
+  const filteredLocalModels = modelsState?.models.filter((m) => m.engine === engine) || [];
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
       <div className="bg-[#131824] border border-slate-700 rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
-            <KeyRound className="w-4 h-4" /> Configuración de Gemini API &amp; Carpetas de Thief
+            <KeyRound className="w-4 h-4" /> Configuración — Motor de Traducción, Modelos Locales &amp; Carpetas
           </h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-200 cursor-pointer">
             <X className="w-4 h-4" />
@@ -120,32 +208,221 @@ export const SettingsModal: React.FC<{
         </div>
 
         <div className="space-y-3 text-xs">
-          <div>
-            <label className="block text-slate-300 font-medium mb-1">
-              Gemini API Key {keyPreview ? `(Actual: ${keyPreview})` : '(No configurada aún)'}
-            </label>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={keyPreview ? 'Dejar vacío para mantener la clave actual, o pegar una nueva...' : 'AIzaSy...'}
-              className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-100 font-mono"
-            />
+          {/* Translation Engine + Language Pair */}
+          <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 space-y-2.5">
+            <div>
+              <label className="block text-amber-300 font-semibold mb-1">Motor de Traducción</label>
+              <select
+                value={engine}
+                onChange={(e) => setEngine(e.target.value as 'gemini' | 'nllb' | 'gguf')}
+                className="w-full bg-[#131824] border border-slate-700 rounded px-3 py-2 text-slate-100"
+              >
+                <option value="gemini">Gemini API (Nube — máxima calidad literaria, requiere API Key)</option>
+                <option value="nllb">Traductor Local NLLB-200 (Gratis, 100% offline, rápido en CPU)</option>
+                <option value="gguf">LLM Local GGUF — llama.cpp (Gratis, 100% offline, voseo + lore)</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Idioma Origen</label>
+                <select
+                  value={sourceLang}
+                  onChange={(e) => setSourceLang(e.target.value)}
+                  className="w-full bg-[#131824] border border-slate-700 rounded px-3 py-2 text-slate-100"
+                >
+                  {langOptions.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Idioma Destino</label>
+                <select
+                  value={targetLang}
+                  onChange={(e) => setTargetLang(e.target.value)}
+                  className="w-full bg-[#131824] border border-slate-700 rounded px-3 py-2 text-slate-100"
+                >
+                  {langOptions.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
           </div>
 
-          <div>
-            <label className="block text-slate-300 font-medium mb-1">Modelo Gemini</label>
-            <select
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-100"
-            >
-              <option value="gemini-2.5-flash">gemini-2.5-flash (Equilibrado, preciso y multimodal audio)</option>
-              <option value="gemini-3.8-flash">gemini-3.8-flash (Más reciente y veloz, excelente respaldo)</option>
-              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra rápido, baja latencia)</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro (Máxima profundidad literaria para libros complejos)</option>
-            </select>
-          </div>
+          {engine === 'gemini' ? (
+            <>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">
+                  Gemini API Key {keyPreview ? `(Actual: ${keyPreview})` : '(No configurada aún)'}
+                </label>
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={
+                    keyPreview ? 'Dejar vacío para mantener la clave actual, o pegar una nueva...' : 'AIzaSy...'
+                  }
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-100 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">Modelo Gemini</label>
+                <select
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  className="w-full bg-[#0b0d13] border border-slate-700 rounded px-3 py-2 text-slate-100"
+                >
+                  <option value="gemini-2.5-flash">gemini-2.5-flash (Equilibrado, preciso y multimodal audio)</option>
+                  <option value="gemini-3.8-flash">gemini-3.8-flash (Más reciente y veloz, excelente respaldo)</option>
+                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra rápido, baja latencia)</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro (Máxima profundidad literaria para libros complejos)</option>
+                </select>
+              </div>
+            </>
+          ) : (
+            <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <div className="text-xs font-semibold text-amber-300">
+                    Gestor de Modelos Locales ({engine === 'nllb' ? 'Meta NLLB-200 / CTranslate2' : 'LLM GGUF / llama.cpp'})
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-mono truncate max-w-[420px]">
+                    Carpeta: {modelsState?.models_dir || 'data/models'}
+                  </div>
+                </div>
+                {engine === 'gguf' && (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                      modelsState?.llama_runtime_installed
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    {modelsState?.llama_runtime_installed
+                      ? 'llama-server listo'
+                      : 'llama-server se descarga al descargar/traducir'}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                {filteredLocalModels.map((m) => {
+                  const dl = m.download;
+                  const isDownloading = dl?.status === 'downloading';
+                  const isSelected = localModelId === m.id;
+                  const diskMb = m.disk_bytes > 0 ? `${(m.disk_bytes / (1024 * 1024)).toFixed(0)} MB en disco` : m.size_label;
+
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg border p-2.5 transition ${
+                        isSelected
+                          ? 'bg-amber-500/10 border-amber-500/45'
+                          : 'bg-[#131824] border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-slate-100">{m.name}</span>
+                            <span className="text-[10px] font-mono text-slate-400">{diskMb}</span>
+                            {m.installed ? (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                Instalado
+                              </span>
+                            ) : isDownloading ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                <Loader2 className="w-3 h-3 animate-spin" /> Descargando...
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400">
+                                No descargado
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-1">{m.description}</p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {m.installed ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setLocalModelId(m.id)}
+                                className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer border ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                                }`}
+                              >
+                                {isSelected ? 'Activo ✓' : 'Usar'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteModel(m.id)}
+                                title="Eliminar archivos de este modelo del disco"
+                                className="p-1.5 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isDownloading}
+                              onClick={() => handleDownloadModel(m.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 cursor-pointer disabled:opacity-50"
+                            >
+                              {isDownloading ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" /> {dl?.percent ?? 0}%
+                                </>
+                              ) : (
+                                <>
+                                  <Download className="w-3 h-3" /> Descargar
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isDownloading && dl && (
+                        <div className="mt-2 space-y-1">
+                          <div className="flex justify-between text-[10px] text-sky-300 font-mono">
+                            <span className="truncate max-w-[300px]">{dl.current_file || 'Preparando...'}</span>
+                            <span>
+                              {dl.percent}% ({(dl.downloaded_bytes / (1024 * 1024)).toFixed(1)}
+                              {dl.total_bytes > 0 ? ` / ${(dl.total_bytes / (1024 * 1024)).toFixed(1)}` : ''} MB)
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-sky-500 to-amber-400 transition-all duration-300"
+                              style={{ width: `${Math.min(100, Math.max(2, dl.percent))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {dl?.status === 'error' && dl.error && (
+                        <div className="mt-2 text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded px-2 py-1">
+                          Error: {dl.error}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 border-t border-slate-800 space-y-2.5">
             <div className="text-[11px] font-semibold text-amber-300/90">
@@ -232,13 +509,17 @@ export const SettingsModal: React.FC<{
         </div>
 
         <div className="flex items-center justify-between pt-2">
-          <button
-            onClick={handleTest}
-            disabled={testing}
-            className="px-3.5 py-2 rounded bg-slate-800 hover:bg-slate-700 text-xs text-sky-300 font-medium cursor-pointer"
-          >
-            {testing ? 'Probando...' : 'Probar conexión Gemini'}
-          </button>
+          <div>
+            {engine === 'gemini' && (
+              <button
+                onClick={handleTest}
+                disabled={testing}
+                className="px-3.5 py-2 rounded bg-slate-800 hover:bg-slate-700 text-xs text-sky-300 font-medium cursor-pointer"
+              >
+                {testing ? 'Probando...' : 'Probar conexión Gemini'}
+              </button>
+            )}
+          </div>
           <div className="flex gap-2">
             <button
               onClick={onClose}
