@@ -1727,7 +1727,7 @@ def list_fm_info_files(project_id: int) -> dict[str, Any]:
             if not item.is_file():
                 continue
             low = item.name.lower()
-            if low in skip_names or low == "fm.ini":
+            if low in skip_names or low == "fm.ini" or item.stem.lower().endswith("_es"):
                 continue
             if item.suffix.lower() in (".txt", ".md", ".nfo"):
                 other_txt.append(item)
@@ -1743,14 +1743,18 @@ def list_fm_info_files(project_id: int) -> dict[str, Any]:
         spanish_dir = fm_dir / "spanish"
         files_out: list[dict[str, Any]] = []
         for f in candidates:
-            sp_file = spanish_dir / f.name
+            es_name = f"{f.stem}_ES{f.suffix}" if not f.stem.lower().endswith("_es") else f.name
+            root_es = fm_dir / es_name
+            legacy_sp = spanish_dir / f.name
+            existing_es = root_es if root_es.is_file() else (legacy_sp if legacy_sp.is_file() else None)
             files_out.append(
                 {
                     "rel_path": f.name,
                     "source_en": _read_text_safe(f),
-                    "target_es": _read_text_safe(sp_file) if sp_file.is_file() else "",
-                    "saved_path": str(sp_file),
-                    "has_spanish": sp_file.is_file(),
+                    "target_es": _read_text_safe(existing_es) if existing_es else "",
+                    "saved_path": str(root_es),
+                    "saved_rel_path": es_name,
+                    "has_spanish": existing_es is not None,
                 }
             )
         return {"is_fm": True, "fm_dir": str(fm_dir), "files": files_out}
@@ -1759,7 +1763,7 @@ def list_fm_info_files(project_id: int) -> dict[str, Any]:
 
 
 def save_fm_info_file(project_id: int, rel_path: str, content_es: str) -> dict[str, Any]:
-    """Save translated/edited FM description or readme notes into `<fm_dir>/spanish/<rel_path>`."""
+    """Save translated/edited FM description or readme notes as `<fm_dir>/<stem>_ES<suffix>` for AngelLoader."""
     clean_name = pathlib.Path(rel_path).name
     if not clean_name or clean_name != rel_path.strip():
         raise ValueError("Nombre de archivo inválido.")
@@ -1771,10 +1775,10 @@ def save_fm_info_file(project_id: int, rel_path: str, content_es: str) -> dict[s
         fm_dir = pathlib.Path(proj["fm_path"])
         if not fm_dir.exists():
             raise ValueError("La carpeta de la FM no existe en disco.")
-        sp_dir = fm_dir / "spanish"
-        sp_dir.mkdir(parents=True, exist_ok=True)
-        dst = sp_dir / clean_name
+        p = pathlib.Path(clean_name)
+        es_name = f"{p.stem}_ES{p.suffix}" if not p.stem.lower().endswith("_es") else clean_name
+        dst = fm_dir / es_name
         dst.write_text(content_es, encoding="utf-8")
-        return {"ok": True, "saved_path": str(dst), "rel_path": clean_name}
+        return {"ok": True, "saved_path": str(dst), "rel_path": clean_name, "saved_rel_path": es_name}
     finally:
         conn.close()

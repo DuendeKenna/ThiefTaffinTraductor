@@ -390,12 +390,13 @@ export const api = {
         source_en: string;
         target_es: string;
         saved_path: string;
+        saved_rel_path?: string;
         has_spanish: boolean;
       }[];
     }>(`/api/projects/${projectId}/fm-info`),
 
   saveFmInfo: (projectId: number, relPath: string, contentEs: string) =>
-    requestJson<{ ok: boolean; saved_path: string; rel_path: string }>(
+    requestJson<{ ok: boolean; saved_path: string; rel_path: string; saved_rel_path?: string }>(
       `/api/projects/${projectId}/fm-info`,
       {
         method: 'PUT',

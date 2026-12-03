@@ -125,7 +125,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   const [fmInfoLoading, setFmInfoLoading] = useState(false);
   const [fmInfoIsFm, setFmInfoIsFm] = useState(true);
   const [fmInfoFiles, setFmInfoFiles] = useState<
-    { rel_path: string; source_en: string; target_es: string; saved_path: string; has_spanish: boolean }[]
+    { rel_path: string; source_en: string; target_es: string; saved_path: string; saved_rel_path?: string; has_spanish: boolean }[]
   >([]);
   const [selectedFmRel, setSelectedFmRel] = useState('');
   const [fmInfoDraftEs, setFmInfoDraftEs] = useState('');
@@ -1031,7 +1031,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                         </span>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono text-[10px] truncate max-w-[220px]" title={curFile.saved_path}>
-                            spanish/{curFile.rel_path}
+                            {curFile.saved_rel_path || curFile.rel_path}
                           </span>
                           <button
                             type="button"
