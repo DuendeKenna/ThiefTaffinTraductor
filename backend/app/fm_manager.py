@@ -35,6 +35,7 @@ from .db import (
     get_conn,
     get_settings,
     read_angelloader_installed_fms,
+    resolve_angelloader_dir,
     resolve_fm_search_dirs,
     resolve_game_dir,
     utc_now_iso,
@@ -174,7 +175,9 @@ def _read_fm_existing_spanish_ref(fm_dir: pathlib.Path, rel_path: str, is_sub: b
 def discover_available_fms() -> list[dict[str, Any]]:
     """List unpacked/installed Fan Missions from AngelLoader and configured T1/T2 FM folders."""
     settings = get_settings()
+    al_dir = resolve_angelloader_dir(settings)
     installed_meta = read_angelloader_installed_fms(settings)
+    angelloader_strict = bool(al_dir and (al_dir / "Data" / "FMData.ini").exists())
     games = [
         ("T1", "Thief: The Dark Project / Gold"),
         ("T2", "Thief II: The Metal Age"),
@@ -207,8 +210,11 @@ def discover_available_fms() -> list[dict[str, Any]]:
                 if norm in seen_dirs:
                     continue
                 seen_dirs.add(norm)
+                meta = installed_meta.get((game_code, item.name.lower()))
+                if angelloader_strict and meta is None:
+                    continue
+                meta = meta or {}
                 proj = imported_by_path.get(norm)
-                meta = installed_meta.get((game_code, item.name.lower()), {})
                 has_backup = (item / BACKUP_DIR_NAME).exists()
                 results.append(
                     {
@@ -1678,5 +1684,97 @@ def rollback_fm_to_english(project_id: int) -> dict[str, Any]:
                         shutil.rmtree(sp_i, ignore_errors=True)
 
         return {"ok": True, "restored_files": restored}
+    finally:
+        conn.close()
+
+
+# ==============================================================================
+# FM Info / Description / Readme Notes (Not included in "Todo" segments)
+# ==============================================================================
+
+
+def _read_text_safe(path: pathlib.Path) -> str:
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def list_fm_info_files(project_id: int) -> dict[str, Any]:
+    """List root fm.ini and readme/notes text files for a Fan Mission project."""
+    conn = get_conn()
+    try:
+        proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            raise ValueError("Proyecto no encontrado.")
+        if proj["project_kind"] == "base_game" or not proj["fm_path"]:
+            return {"is_fm": False, "fm_dir": "", "files": []}
+        fm_dir = pathlib.Path(proj["fm_path"])
+        if not fm_dir.exists():
+            return {"is_fm": True, "fm_dir": str(fm_dir), "files": []}
+
+        candidates: list[pathlib.Path] = []
+        fm_ini = fm_dir / "fm.ini"
+        if fm_ini.is_file():
+            candidates.append(fm_ini)
+
+        skip_names = {"missflag.str", "cam_ext.cfg", "install.cfg", "user.cfg", "dark.cfg", "cam.cfg"}
+        other_txt: list[pathlib.Path] = []
+        for item in fm_dir.iterdir():
+            if not item.is_file():
+                continue
+            low = item.name.lower()
+            if low in skip_names or low == "fm.ini":
+                continue
+            if item.suffix.lower() in (".txt", ".md", ".nfo"):
+                other_txt.append(item)
+
+        other_txt.sort(
+            key=lambda p: (
+                0 if any(k in p.stem.lower() for k in ("readme", "read_me", "info", "notes", "descr")) else 1,
+                p.name.lower(),
+            )
+        )
+        candidates.extend(other_txt)
+
+        spanish_dir = fm_dir / "spanish"
+        files_out: list[dict[str, Any]] = []
+        for f in candidates:
+            sp_file = spanish_dir / f.name
+            files_out.append(
+                {
+                    "rel_path": f.name,
+                    "source_en": _read_text_safe(f),
+                    "target_es": _read_text_safe(sp_file) if sp_file.is_file() else "",
+                    "saved_path": str(sp_file),
+                    "has_spanish": sp_file.is_file(),
+                }
+            )
+        return {"is_fm": True, "fm_dir": str(fm_dir), "files": files_out}
+    finally:
+        conn.close()
+
+
+def save_fm_info_file(project_id: int, rel_path: str, content_es: str) -> dict[str, Any]:
+    """Save translated/edited FM description or readme notes into `<fm_dir>/spanish/<rel_path>`."""
+    clean_name = pathlib.Path(rel_path).name
+    if not clean_name or clean_name != rel_path.strip():
+        raise ValueError("Nombre de archivo inválido.")
+    conn = get_conn()
+    try:
+        proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj or proj["project_kind"] == "base_game" or not proj["fm_path"]:
+            raise ValueError("Solo disponible para Fan Missions.")
+        fm_dir = pathlib.Path(proj["fm_path"])
+        if not fm_dir.exists():
+            raise ValueError("La carpeta de la FM no existe en disco.")
+        sp_dir = fm_dir / "spanish"
+        sp_dir.mkdir(parents=True, exist_ok=True)
+        dst = sp_dir / clean_name
+        dst.write_text(content_es, encoding="utf-8")
+        return {"ok": True, "saved_path": str(dst), "rel_path": clean_name}
     finally:
         conn.close()

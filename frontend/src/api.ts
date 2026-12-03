@@ -380,4 +380,35 @@ export const api = {
     requestJson<{ languages: LanguageOption[] }>(`/api/languages/${encodeURIComponent(code)}`, {
       method: 'DELETE',
     }),
+
+  listFmInfo: (projectId: number) =>
+    requestJson<{
+      is_fm: boolean;
+      fm_dir: string;
+      files: {
+        rel_path: string;
+        source_en: string;
+        target_es: string;
+        saved_path: string;
+        has_spanish: boolean;
+      }[];
+    }>(`/api/projects/${projectId}/fm-info`),
+
+  saveFmInfo: (projectId: number, relPath: string, contentEs: string) =>
+    requestJson<{ ok: boolean; saved_path: string; rel_path: string }>(
+      `/api/projects/${projectId}/fm-info`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ rel_path: relPath, content_es: contentEs }),
+      }
+    ),
+
+  translateFmInfoSelection: (projectId: number, text: string) =>
+    requestJson<{ translated: string; model_used: string }>(
+      `/api/projects/${projectId}/fm-info/translate-selection`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      }
+    ),
 };

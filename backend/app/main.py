@@ -45,9 +45,11 @@ from .fm_manager import (
     get_project_summary,
     import_base_game,
     import_or_refresh_fm,
+    list_fm_info_files,
     prepare_playable_media,
     propagate_template_group,
     rollback_fm_to_english,
+    save_fm_info_file,
     validate_project_before_export,
 )
 from .gemini_service import (
@@ -66,6 +68,7 @@ from .local_models import (
     start_model_download,
     translate_segments_gguf,
     translate_segments_nllb,
+    translate_text_snippet,
 )
 from .logger import ERROR_LOG_PATH, clear_error_log, log_error, read_error_log
 from .mod_manager import (
@@ -160,6 +163,15 @@ class TestGeminiReq(BaseModel):
 
 class AddLanguageReq(BaseModel):
     code: str
+
+
+class SaveFmInfoReq(BaseModel):
+    rel_path: str
+    content_es: str
+
+
+class TranslateSnippetReq(BaseModel):
+    text: str
 
 
 class ImportFMReq(BaseModel):
@@ -352,6 +364,31 @@ def api_add_custom_language(req: AddLanguageReq):
 @app.delete("/api/languages/{code}")
 def api_remove_custom_language(code: str):
     return {"languages": remove_custom_language(code)}
+
+
+@app.get("/api/projects/{project_id}/fm-info")
+def api_list_fm_info(project_id: int):
+    try:
+        return list_fm_info_files(project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/projects/{project_id}/fm-info")
+def api_save_fm_info(project_id: int, req: SaveFmInfoReq):
+    try:
+        return save_fm_info_file(project_id, req.rel_path, req.content_es)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/fm-info/translate-selection")
+def api_translate_fm_info_selection(project_id: int, req: TranslateSnippetReq):
+    try:
+        return translate_text_snippet(req.text)
+    except Exception as exc:
+        log_error("api_translate_fm_info_selection", exc, {"project_id": project_id})
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 # ==============================================================================

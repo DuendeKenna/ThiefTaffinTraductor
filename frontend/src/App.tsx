@@ -63,13 +63,21 @@ export const App: React.FC = () => {
       ]);
       setBoot(data);
       setReplacementRules(repRes.rules);
+      const fmsList = discRes.fms || [];
+      const alFound = discRes.angelloader_found ?? true;
       setBaseGames(discRes.base_games || []);
-      setDiscoveredFms(discRes.fms || []);
-      setAngelloaderFound(discRes.angelloader_found ?? true);
+      setDiscoveredFms(fmsList);
+      setAngelloaderFound(alFound);
       if (data.projects.length > 0) {
+        const validProjects = alFound
+          ? data.projects.filter(
+              (p) => p.project_kind === 'base_game' || fmsList.some((f) => f.path === p.fm_path)
+            )
+          : data.projects;
+        const fallback = validProjects[0] || null;
         setActiveProject((prev) => {
-          if (!prev) return data.projects[0];
-          return data.projects.find((p) => p.id === prev.id) || data.projects[0];
+          if (!prev) return fallback;
+          return validProjects.find((p) => p.id === prev.id) || fallback;
         });
       }
     } catch (err: any) {
@@ -242,16 +250,17 @@ export const App: React.FC = () => {
                     ))}
                   </optgroup>
                 )}
-                {boot.projects
-                  .filter(
-                    (p) =>
-                      p.project_kind !== 'base_game' && !discoveredFms.some((f) => f.path === p.fm_path)
-                  )
-                  .map((p) => (
-                    <option key={p.id} value={`proj:${p.id}`} className="bg-[#131824] text-slate-100">
-                      [{p.game}] {p.title}
-                    </option>
-                  ))}
+                {!angelloaderFound &&
+                  boot.projects
+                    .filter(
+                      (p) =>
+                        p.project_kind !== 'base_game' && !discoveredFms.some((f) => f.path === p.fm_path)
+                    )
+                    .map((p) => (
+                      <option key={p.id} value={`proj:${p.id}`} className="bg-[#131824] text-slate-100">
+                        [{p.game}] {p.title}
+                      </option>
+                    ))}
               </select>
 
               {activeProject && (
@@ -282,7 +291,7 @@ export const App: React.FC = () => {
             Mesa de Edición
             {stats && stats.needs_review > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-slate-950 font-bold">
-                {stats.needs_review} A VER
+                {stats.needs_review}
               </span>
             )}
           </button>

@@ -42,7 +42,8 @@ const CATEGORIES = [
   { id: 'books', label: 'Libros y Notas' },
   { id: 'objects', label: 'Objetos / Inv.' },
   { id: 'titles', label: 'Títulos' },
-  { id: 'subtitles', label: 'Subtítulos .SUB' },
+  { id: 'subtitles', label: '.SUB' },
+  { id: 'fm_info', label: 'Notas FM' },
 ];
 
 export const EditorWorkspace: React.FC<Props> = ({
@@ -116,7 +117,44 @@ export const EditorWorkspace: React.FC<Props> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // FM Info / Description / Readme notes state (excluded from "Todo")
+  const [fmInfoLoading, setFmInfoLoading] = useState(false);
+  const [fmInfoIsFm, setFmInfoIsFm] = useState(true);
+  const [fmInfoFiles, setFmInfoFiles] = useState<
+    { rel_path: string; source_en: string; target_es: string; saved_path: string; has_spanish: boolean }[]
+  >([]);
+  const [selectedFmRel, setSelectedFmRel] = useState('');
+  const [fmInfoDraftEs, setFmInfoDraftEs] = useState('');
+  const [fmInfoSelectedEn, setFmInfoSelectedEn] = useState('');
+  const [fmInfoTranslating, setFmInfoTranslating] = useState(false);
+  const [fmInfoSaving, setFmInfoSaving] = useState(false);
+  const fmInfoSourceRef = useRef<HTMLTextAreaElement>(null);
+
+  const loadFmInfo = async () => {
+    setFmInfoLoading(true);
+    try {
+      const res = await api.listFmInfo(projectId);
+      setFmInfoIsFm(res.is_fm);
+      setFmInfoFiles(res.files || []);
+      if (res.files && res.files.length > 0) {
+        const keep = res.files.find((f) => f.rel_path === selectedFmRel) || res.files[0];
+        setSelectedFmRel(keep.rel_path);
+        setFmInfoDraftEs(keep.target_es || '');
+        setFmInfoSelectedEn('');
+      } else {
+        setSelectedFmRel('');
+        setFmInfoDraftEs('');
+        setFmInfoSelectedEn('');
+      }
+    } catch (err: any) {
+      notify(err.message || 'Error al cargar notas de la FM', 'error');
+    } finally {
+      setFmInfoLoading(false);
+    }
+  };
+
   const fetchSegments = async (keepSelection = true) => {
+    if (category === 'fm_info') return;
     setLoading(true);
     try {
       const res = await api.listSegments(projectId, {
@@ -145,7 +183,11 @@ export const EditorWorkspace: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    fetchSegments(false);
+    if (category === 'fm_info') {
+      loadFmInfo();
+    } else {
+      fetchSegments(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, category, statusFilter, onlyReview]);
 
@@ -681,6 +723,7 @@ export const EditorWorkspace: React.FC<Props> = ({
         </div>
 
         {/* Search + Status & "A VER" Priority Filter */}
+        {category !== 'fm_info' && (
         <div className="flex items-center gap-2 flex-wrap flex-1 justify-end">
           <div className="relative min-w-[230px] max-w-xs flex-1">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -741,9 +784,179 @@ export const EditorWorkspace: React.FC<Props> = ({
               : `Traducir pendientes con ${engineLabel}`}
           </button>
         </div>
+        )}
       </div>
 
-      {/* Split Workspace */}
+      {/* Split Workspace or FM Notes/Description Section */}
+      {category === 'fm_info' ? (
+        <div className="flex-1 flex flex-col min-h-0 p-4 gap-3 bg-[#0e111a]">
+          {fmInfoLoading ? (
+            <div className="p-8 text-center text-xs text-slate-400">Cargando descripción y notas de la FM...</div>
+          ) : !fmInfoIsFm ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Esta sección aplica a <strong>Fan Missions</strong> (archivos <code>fm.ini</code> o <code>readme.txt</code> en la carpeta de la misión).
+            </div>
+          ) : fmInfoFiles.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No se encontraron archivos <code>fm.ini</code> ni <code>.txt</code> en la raíz de esta Fan Mission.
+            </div>
+          ) : (
+            (() => {
+              const curFile = fmInfoFiles.find((f) => f.rel_path === selectedFmRel) || fmInfoFiles[0];
+              const handleSelectFmFile = (rel: string) => {
+                const found = fmInfoFiles.find((f) => f.rel_path === rel);
+                if (!found) return;
+                setSelectedFmRel(found.rel_path);
+                setFmInfoDraftEs(found.target_es || '');
+                setFmInfoSelectedEn('');
+              };
+              const handleFmSelectText = () => {
+                const el = fmInfoSourceRef.current;
+                if (!el) return;
+                const sel = el.value.substring(el.selectionStart, el.selectionEnd);
+                setFmInfoSelectedEn(sel);
+              };
+              const handleTranslateFmSelection = async (translateAll = false) => {
+                if (translationEngine === 'gemini' && !hasApiKey) {
+                  onOpenSettings();
+                  return;
+                }
+                const textToTranslate = translateAll
+                  ? curFile.source_en
+                  : fmInfoSelectedEn.trim();
+                if (!textToTranslate) {
+                  notify('Seleccioná primero con el mouse la parte del texto que querés traducir.', 'info');
+                  return;
+                }
+                setFmInfoTranslating(true);
+                try {
+                  const res = await api.translateFmInfoSelection(projectId, textToTranslate);
+                  setFmInfoDraftEs((prev) =>
+                    translateAll || !prev.trim() ? res.translated : `${prev.trimEnd()}\n\n${res.translated}`
+                  );
+                  notify(`Traducción generada con ${res.model_used}.`, 'success');
+                } catch (err: any) {
+                  notify(err.message || 'Error al traducir selección', 'error');
+                } finally {
+                  setFmInfoTranslating(false);
+                }
+              };
+              const handleSaveFmNotes = async () => {
+                setFmInfoSaving(true);
+                try {
+                  const res = await api.saveFmInfo(projectId, curFile.rel_path, fmInfoDraftEs);
+                  setFmInfoFiles((prev) =>
+                    prev.map((f) =>
+                      f.rel_path === curFile.rel_path
+                        ? { ...f, target_es: fmInfoDraftEs, has_spanish: true, saved_path: res.saved_path }
+                        : f
+                    )
+                  );
+                  notify(`Notas guardadas en ${res.saved_path}`, 'success');
+                } catch (err: any) {
+                  notify(err.message || 'Error al guardar notas', 'error');
+                } finally {
+                  setFmInfoSaving(false);
+                }
+              };
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {fmInfoFiles.map((f) => (
+                        <button
+                          key={f.rel_path}
+                          onClick={() => handleSelectFmFile(f.rel_path)}
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer transition ${
+                            curFile.rel_path === f.rel_path
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              : 'bg-slate-800/70 text-slate-300 border-slate-700 hover:bg-slate-800'
+                          }`}
+                        >
+                          {f.rel_path}
+                          {f.has_spanish && <span className="ml-1.5 text-emerald-400">✓</span>}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        onClick={() => handleTranslateFmSelection(false)}
+                        disabled={fmInfoTranslating || !fmInfoSelectedEn.trim()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 cursor-pointer disabled:opacity-45"
+                      >
+                        {fmInfoTranslating ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        {fmInfoSelectedEn.trim()
+                          ? `Traducir selección (${fmInfoSelectedEn.trim().length} car.)`
+                          : 'Traducir selección'}
+                      </button>
+                      <button
+                        onClick={() => handleTranslateFmSelection(true)}
+                        disabled={fmInfoTranslating}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer disabled:opacity-45"
+                      >
+                        Traducir todo
+                      </button>
+                      <button
+                        onClick={handleSaveFmNotes}
+                        disabled={fmInfoSaving}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {fmInfoSaving ? 'Guardando...' : 'Guardar Notas'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
+                    <div className="flex flex-col min-h-0 bg-[#0b0d13] border border-slate-800 rounded-lg p-3 gap-2">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span className="font-semibold text-slate-200">
+                          Original ({curFile.rel_path}) — seleccioná la descripción que quieras traducir
+                        </span>
+                        {fmInfoSelectedEn.trim() && (
+                          <span className="text-amber-300 font-mono">
+                            {fmInfoSelectedEn.trim().length} car. seleccionados
+                          </span>
+                        )}
+                      </div>
+                      <textarea
+                        ref={fmInfoSourceRef}
+                        readOnly
+                        value={curFile.source_en}
+                        onSelect={handleFmSelectText}
+                        onMouseUp={handleFmSelectText}
+                        onKeyUp={handleFmSelectText}
+                        className="flex-1 w-full bg-[#131824] border border-slate-800 rounded p-3 text-xs text-slate-200 font-mono leading-relaxed resize-none outline-none"
+                      />
+                    </div>
+
+                    <div className="flex flex-col min-h-0 bg-[#0b0d13] border border-slate-800 rounded-lg p-3 gap-2">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span className="font-semibold text-emerald-300">
+                          Descripción / Notas en Español
+                        </span>
+                        <span className="font-mono text-[10px] truncate max-w-[280px]" title={curFile.saved_path}>
+                          Destino: spanish/{curFile.rel_path}
+                        </span>
+                      </div>
+                      <textarea
+                        value={fmInfoDraftEs}
+                        onChange={(e) => setFmInfoDraftEs(e.target.value)}
+                        placeholder="Seleccioná un fragmento a la izquierda y tocá 'Traducir selección', o escribí acá la descripción/notas traducidas..."
+                        className="flex-1 w-full bg-[#131824] border border-slate-700 focus:border-amber-500/60 rounded p-3 text-xs text-slate-100 leading-relaxed resize-none outline-none"
+                      />
+                    </div>
+                  </div>
+                </>
+              );
+            })()
+          )}
+        </div>
+      ) : (
       <div className="flex-1 grid grid-cols-12 min-h-0">
         {/* LEFT PANE: Scannable Segment List */}
         <div className="col-span-5 lg:col-span-4 border-r border-slate-800/80 bg-[#0e111a] overflow-y-auto">
@@ -1321,6 +1534,7 @@ export const EditorWorkspace: React.FC<Props> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Blocking Gemini Translation Progress / Result Modal */}
       {translateModal && (

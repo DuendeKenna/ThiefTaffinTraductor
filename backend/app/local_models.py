@@ -881,3 +881,91 @@ def translate_segments_gguf(
         }
     finally:
         conn.close()
+
+
+def translate_text_snippet(text: str) -> dict[str, str]:
+    """Translate an arbitrary text selection (e.g. FM readme description) with the active engine."""
+    raw = text.strip()
+    if not raw:
+        raise ValueError("Seleccioná un fragmento de texto para traducir.")
+
+    settings = get_settings()
+    engine = (settings.get("translation_engine") or "gemini").strip().lower()
+    model_id = (settings.get("local_model_id") or "nllb-600m").strip()
+    source_lang = (settings.get("source_lang") or "eng_Latn").strip()
+    target_lang = (settings.get("target_lang") or "spa_Latn_AR").strip()
+
+    src_info = get_language_entry(source_lang, LANGUAGE_OPTIONS[0])
+    tgt_info = get_language_entry(target_lang, LANGUAGE_OPTIONS[1])
+
+    conn = get_conn()
+    try:
+        active_replacements = list_replacement_rules(conn=conn, only_enabled=True)
+    finally:
+        conn.close()
+
+    if engine == "nllb":
+        if model_id not in ("nllb-600m", "nllb-1.3b"):
+            model_id = "nllb-600m"
+        translator, sp = _get_nllb_runner(model_id)
+        lines = raw.split("\n")
+        non_empty_idx = [i for i, ln in enumerate(lines) if ln.strip()]
+        if non_empty_idx:
+            tokenized = [
+                [src_info["nllb_code"]] + sp.encode(lines[i], out_type=str) + ["</s>"]
+                for i in non_empty_idx
+            ]
+            res_list = translator.translate_batch(
+                tokenized,
+                target_prefix=[[tgt_info["nllb_code"]]] * len(tokenized),
+                beam_size=2,
+                max_decoding_length=384,
+            )
+            for idx_pos, tr_res in zip(non_empty_idx, res_list):
+                hyp = tr_res.hypotheses[0]
+                if hyp and hyp[0] == tgt_info["nllb_code"]:
+                    hyp = hyp[1:]
+                lines[idx_pos] = sp.decode(hyp).strip()
+        out_text = apply_replacement_rules("\n".join(lines), active_replacements, "books")
+        return {"translated": out_text, "model_used": f"nllb/{model_id}"}
+
+    if engine == "gguf":
+        if model_id not in ("qwen2.5-3b", "gemma-3-4b"):
+            model_id = "qwen2.5-3b"
+        _ensure_llama_server_running(model_id)
+        sys_msg = (
+            f"You are an expert literary translator for Thief Fan Missions. "
+            f"Translate the user's text from {src_info['prompt']} to {tgt_info['prompt']}. "
+            f"Preserve Thief proper nouns (Garrett, Hammerites, Keepers, Mechanists, Pagans, The City). "
+            f"Preserve paragraph breaks. Return ONLY the translated text without commentary."
+        )
+        translated = _llama_chat(
+            [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": raw},
+            ],
+            max_tokens=2048,
+        ).strip()
+        out_text = apply_replacement_rules(translated, active_replacements, "books")
+        return {"translated": out_text, "model_used": f"gguf/{model_id}"}
+
+    # Default: Gemini API
+    from .gemini_service import _call_gemini_with_retry, _get_client_and_model
+
+    client, gem_model = _get_client_and_model()
+    prompt = (
+        f"Sos un traductor literario experto en el universo Thief (Dark Project / Metal Age).\n"
+        f"Traducí el siguiente texto de {src_info['prompt']} a {tgt_info['prompt']}.\n"
+        f"Mantené los nombres propios del lore de Thief (Garrett, Keepers, Hammerites, Pagans, Mechanists, The City).\n"
+        f"Respetá los saltos de línea y devolvé ÚNICAMENTE el texto traducido, sin explicaciones ni comillas.\n\n"
+        f"TEXTO:\n{raw}"
+    )
+    resp = _call_gemini_with_retry(
+        client,
+        gem_model,
+        contents=prompt,
+        config={"temperature": 0.35},
+    )
+    translated = (resp.text or "").strip()
+    out_text = apply_replacement_rules(translated, active_replacements, "books")
+    return {"translated": out_text, "model_used": f"gemini/{gem_model}"}
