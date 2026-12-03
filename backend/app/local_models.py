@@ -20,6 +20,7 @@ import subprocess
 import tarfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from typing import Any
@@ -232,11 +233,12 @@ _download_jobs: dict[str, dict[str, Any]] = {}
 _nllb_cache: dict[str, tuple[Any, Any]] = {}
 _llama_proc: subprocess.Popen | None = None
 _llama_loaded_model: str = ""
+_llama_gpu_layers: int | None = None
 _LLAMA_PORT = 18081
 
 
 def _stop_llama_server() -> None:
-    global _llama_proc, _llama_loaded_model
+    global _llama_proc, _llama_loaded_model, _llama_gpu_layers
     if _llama_proc is not None:
         try:
             _llama_proc.terminate()
@@ -248,6 +250,7 @@ def _stop_llama_server() -> None:
                 pass
         _llama_proc = None
         _llama_loaded_model = ""
+        _llama_gpu_layers = None
 
 
 atexit.register(_stop_llama_server)
@@ -694,8 +697,8 @@ def translate_segments_nllb(
 # ==============================================================================
 
 
-def _ensure_llama_server_running(model_id: str) -> None:
-    global _llama_proc, _llama_loaded_model
+def _ensure_llama_server_running(model_id: str, force_cpu: bool = False) -> None:
+    global _llama_proc, _llama_loaded_model, _llama_gpu_layers
     meta = _MODEL_BY_ID.get(model_id)
     if not meta or meta["engine"] != "gguf":
         raise ValueError(f"Modelo GGUF inválido: {model_id}")
@@ -703,16 +706,36 @@ def _ensure_llama_server_running(model_id: str) -> None:
     if not installed:
         raise RuntimeError(f"El modelo '{meta['name']}' (o llama.cpp) no está descargado todavía. Bajalo en Config → Traducción Local.")
 
-    if _llama_proc is not None and _llama_proc.poll() is None and _llama_loaded_model == model_id:
+    if (
+        _llama_proc is not None
+        and _llama_proc.poll() is None
+        and _llama_loaded_model == model_id
+        and (not force_cpu or _llama_gpu_layers == 0)
+    ):
         return
 
     _stop_llama_server()
+    # Ensure no stale llama-server from a previous TTT run holds port 18081
+    if platform.system() == "Windows":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "llama-server.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except Exception:
+            pass
+
     bin_path = _find_llama_server_bin()
     if not bin_path:
         raise RuntimeError("No se encontró llama-server. Re-descargá el modelo GGUF desde Config.")
     gguf_path = _model_dir(model_id) / meta["files"][0]
+    threads = str(max(2, (os.cpu_count() or 4) - 1))
 
-    for ngl in (99, 0):
+    # Partial offload (16 layers) stays safely within 2 GB integrated VRAM; falls back to CPU (0)
+    ngl_candidates = (0,) if force_cpu else (16, 0)
+    for ngl in ngl_candidates:
         cmd = [
             str(bin_path),
             "--model",
@@ -722,7 +745,9 @@ def _ensure_llama_server_running(model_id: str) -> None:
             "--port",
             str(_LLAMA_PORT),
             "--ctx-size",
-            "4096",
+            "3072",
+            "--threads",
+            threads,
             "--n-gpu-layers",
             str(ngl),
         ]
@@ -740,6 +765,7 @@ def _ensure_llama_server_running(model_id: str) -> None:
                 with urllib.request.urlopen(f"http://127.0.0.1:{_LLAMA_PORT}/health", timeout=1) as r:
                     if r.status == 200:
                         _llama_loaded_model = model_id
+                        _llama_gpu_layers = ngl
                         return
             except Exception:
                 pass
@@ -749,26 +775,44 @@ def _ensure_llama_server_running(model_id: str) -> None:
     raise RuntimeError(f"No se pudo iniciar llama-server para {model_id}.")
 
 
-def _call_llama_chat(system_prompt: str, user_prompt: str, max_tokens: int = 1536) -> str:
+def _call_llama_chat(
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 1536,
+    model_id: str = "",
+) -> str:
+    combined = f"{system_prompt.strip()}\n\n{user_prompt.strip()}" if system_prompt.strip() else user_prompt
     payload = json.dumps(
         {
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "messages": [{"role": "user", "content": combined}],
             "temperature": 0.25,
             "max_tokens": max_tokens,
         }
     ).encode("utf-8")
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{_LLAMA_PORT}/v1/chat/completions",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    return (data["choices"][0]["message"]["content"] or "").strip()
+
+    for attempt in range(2):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{_LLAMA_PORT}/v1/chat/completions",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return (data["choices"][0]["message"]["content"] or "").strip()
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            # If Vulkan/GPU offload caused a 500 OOM/driver error, retry once in pure CPU mode
+            if attempt == 0 and e.code >= 500 and _llama_gpu_layers != 0 and model_id:
+                _ensure_llama_server_running(model_id, force_cpu=True)
+                continue
+            raise RuntimeError(f"llama-server HTTP {e.code}: {err_body[:320] or e.reason}") from e
+    raise RuntimeError("llama-server no respondió correctamente.")
 
 
 def translate_segments_gguf(
@@ -806,9 +850,22 @@ def translate_segments_gguf(
         total_propagated = 0
         total_review = 0
 
-        CHUNK = 3
-        for i in range(0, len(rows), CHUNK):
-            batch = rows[i : i + CHUNK]
+        # Build adaptive sub-batches: max 3 segments AND max ~1100 source chars per call
+        sub_batches: list[list[Any]] = []
+        cur_sub: list[Any] = []
+        cur_chars = 0
+        for s in rows:
+            s_len = len(s["source_en"] or "")
+            if cur_sub and (len(cur_sub) >= 3 or cur_chars + s_len > 1100):
+                sub_batches.append(cur_sub)
+                cur_sub = []
+                cur_chars = 0
+            cur_sub.append(s)
+            cur_chars += s_len
+        if cur_sub:
+            sub_batches.append(cur_sub)
+
+        for batch in sub_batches:
             combined_en = "\n".join(s["source_en"] for s in batch)
             lore_ctx = _gather_lore_and_memory_context(conn, combined_en)
 
@@ -826,13 +883,13 @@ def translate_segments_gguf(
             system_prompt = (
                 f"You are an expert literary video game translator translating Thief: The Dark Project / Thief 2 "
                 f"from {src_label} into {tgt_label}.\n"
-                f"{style_guide[:900]}\n\n{lore_ctx[:900]}\n\n"
+                f"{style_guide[:700]}\n\n{lore_ctx[:700]}\n\n"
                 "STRICT OUTPUT FORMAT: Return ONLY a valid JSON array with one object per input item:\n"
                 '[{"segment_id": 123, "target_text": "...", "needs_review": false}]\n'
                 "Keep numeric codes intact and preserve line breaks (\\n) where appropriate."
             )
             user_prompt = json.dumps(items, ensure_ascii=False, indent=2)
-            raw = _call_llama_chat(system_prompt, user_prompt, max_tokens=1536)
+            raw = _call_llama_chat(system_prompt, user_prompt, max_tokens=1536, model_id=model_id)
 
             # Extract JSON array cleanly even if wrapped in ```json fences
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.DOTALL)
@@ -954,7 +1011,7 @@ def translate_text_snippet(text: str) -> dict[str, str]:
             f"Preserve Thief proper nouns (Garrett, Hammerites, Keepers, Mechanists, Pagans, The City). "
             f"Preserve paragraph breaks. Return ONLY the translated text without commentary."
         )
-        translated = _call_llama_chat(sys_msg, raw, max_tokens=2048).strip()
+        translated = _call_llama_chat(sys_msg, raw, max_tokens=2048, model_id=model_id).strip()
         out_text = apply_replacement_rules(translated, active_replacements, "books")
         return {"translated": out_text, "model_used": f"gguf/{model_id}"}
 
