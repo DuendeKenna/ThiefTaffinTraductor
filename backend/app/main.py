@@ -32,6 +32,7 @@ from .db import (
     get_style_guide_markdown,
     init_db,
     read_angelloader_paths,
+    save_segment_variant,
     save_style_guide_markdown,
     update_settings,
     utc_now_iso,
@@ -492,11 +493,23 @@ def api_list_segments(
                 entry_index
         """
         rows = conn.execute(sql, params).fetchall()
+        seg_ids = [r["id"] for r in rows]
+        variants_by_seg: dict[int, list[dict[str, Any]]] = {}
+        if seg_ids:
+            placeholders = ",".join("?" for _ in seg_ids)
+            v_rows = conn.execute(
+                f"SELECT id, segment_id, model_label, target_es, created_at FROM segment_variants WHERE segment_id IN ({placeholders}) ORDER BY id ASC",
+                seg_ids,
+            ).fetchall()
+            for vr in v_rows:
+                variants_by_seg.setdefault(vr["segment_id"], []).append(dict(vr))
+
         items = []
         for r in rows:
             d = dict(r)
             d["review_flags"] = json.loads(d.pop("review_flags_json") or "[]")
             d["template_numbers"] = json.loads(d.pop("template_numbers_json") or "[]")
+            d["variants"] = variants_by_seg.get(d["id"], [])
             d["issues"] = (
                 validate_segment_gameplay(
                     source_en=d["source_en"],
@@ -599,11 +612,27 @@ def api_update_segment(segment_id: int, req: UpdateSegmentReq, background_tasks:
                 donor_flags_json=flags_json,
             )
 
+        if tuned_target_es.strip():
+            save_segment_variant(
+                conn,
+                segment_id,
+                "Manual",
+                tuned_target_es,
+                preserve_previous=row["target_es"],
+            )
+
         conn.commit()
         background_tasks.add_task(auto_sync_project_mod, row["project_id"])
         updated = dict(conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone())
         updated["review_flags"] = json.loads(updated.pop("review_flags_json") or "[]")
         updated["template_numbers"] = json.loads(updated.pop("template_numbers_json") or "[]")
+        updated["variants"] = [
+            dict(vr)
+            for vr in conn.execute(
+                "SELECT id, segment_id, model_label, target_es, created_at FROM segment_variants WHERE segment_id = ? ORDER BY id ASC",
+                (segment_id,),
+            ).fetchall()
+        ]
         updated["issues"] = validate_segment_gameplay(
             updated["source_en"], updated["target_es"], updated["category"], updated["entry_key"]
         )
@@ -655,20 +684,29 @@ def api_toggle_review(segment_id: int, req: ToggleReviewReq):
 @app.post("/api/projects/{project_id}/propagate-term")
 def api_propagate_term(project_id: int, req: PropagateTermReq):
     """Replace a term consistently across all translated segments of the mission & optionally add to Glossary."""
-    if not req.find_es.strip():
-        raise HTTPException(status_code=400, detail="Indicá el texto a buscar.")
+    find_es = req.find_es.strip()
+    replace_es = req.replace_es.strip()
+    if not find_es:
+        raise HTTPException(status_code=400, detail="Indicá el texto actual en español a buscar.")
+    if not replace_es:
+        raise HTTPException(status_code=400, detail="Indicá el texto nuevo de reemplazo.")
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT id, target_es FROM segments WHERE project_id = ? AND target_es != ''",
+            "SELECT id, source_en, target_es FROM segments WHERE project_id = ?",
             (project_id,),
         ).fetchall()
-        pattern = re.compile(re.escape(req.find_es), re.IGNORECASE)
+        pattern = re.compile(re.escape(find_es), re.IGNORECASE)
+        term_en_clean = req.term_en_for_glossary.strip()
+        en_pattern = re.compile(re.escape(term_en_clean), re.IGNORECASE) if term_en_clean else None
         now = utc_now_iso()
         replaced_count = 0
+        matched_en_segments = 0
         for r in rows:
-            if pattern.search(r["target_es"]):
-                new_txt = pattern.sub(req.replace_es, r["target_es"])
+            if en_pattern and en_pattern.search(r["source_en"]):
+                matched_en_segments += 1
+            if r["target_es"] and pattern.search(r["target_es"]):
+                new_txt = pattern.sub(replace_es, r["target_es"])
                 if new_txt != r["target_es"]:
                     conn.execute(
                         "UPDATE segments SET target_es = ?, updated_at = ? WHERE id = ?",
@@ -676,7 +714,7 @@ def api_propagate_term(project_id: int, req: PropagateTermReq):
                     )
                     replaced_count += 1
 
-        if req.save_to_glossary and req.term_en_for_glossary.strip():
+        if req.save_to_glossary and term_en_clean:
             conn.execute(
                 """
                 INSERT INTO glossary_terms(term_en, term_es, category, status, alternatives_json, notes, updated_at)
@@ -685,14 +723,20 @@ def api_propagate_term(project_id: int, req: PropagateTermReq):
                     term_es=excluded.term_es, status='locked', updated_at=excluded.updated_at
                 """,
                 (
-                    req.term_en_for_glossary.strip(),
-                    req.replace_es.strip(),
-                    json.dumps([req.replace_es.strip()], ensure_ascii=False),
+                    term_en_clean,
+                    replace_es,
+                    json.dumps([replace_es], ensure_ascii=False),
                     now,
                 ),
             )
         conn.commit()
-        return {"ok": True, "updated_segments": replaced_count}
+        if replaced_count > 0:
+            auto_sync_project_mod(project_id)
+        return {
+            "ok": True,
+            "updated_segments": replaced_count,
+            "matched_en_segments": matched_en_segments,
+        }
     finally:
         conn.close()
 

@@ -30,6 +30,7 @@ from .db import (
     get_faction_registers,
     get_settings,
     get_style_guide_markdown,
+    save_segment_variant,
     save_style_guide_markdown,
     utc_now_iso,
 )
@@ -428,6 +429,13 @@ def translate_segments_cohesive(
 
                 tuned_es = apply_replacement_rules(
                     item.target_es, rules=active_replacements, category=orig_seg["category"]
+                )
+                save_segment_variant(
+                    conn,
+                    item.segment_id,
+                    f"gemini/{used_model}",
+                    tuned_es,
+                    preserve_previous=orig_seg["target_es"],
                 )
                 conn.execute(
                     """

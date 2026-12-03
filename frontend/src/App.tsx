@@ -19,7 +19,7 @@ import { MediaWorkspace } from './components/MediaWorkspace';
 import { ExportModal, FilesModal, LogsModal, SettingsModal } from './components/Modals';
 import { ReplaceWorkspace } from './components/ReplaceWorkspace';
 import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
-import type { BaseGameEntry, BootstrapResponse, DiscoveredFM, ProjectSummary, ReplacementRule } from './types';
+import type { BaseGameEntry, BootstrapResponse, DiscoveredFM, GlossaryTerm, ProjectSummary, ReplacementRule } from './types';
 
 type TabId = 'editor' | 'replace' | 'media' | 'lore' | 'style';
 
@@ -39,8 +39,9 @@ export const App: React.FC = () => {
   const [showLogs, setShowLogs] = useState(false);
   const [quickGlossaryTermEn, setQuickGlossaryTermEn] = useState('');
 
-  // Replacement dictionary state shared between Editor and Replace tab
+  // Replacement dictionary & Glossary state shared across tabs
   const [replacementRules, setReplacementRules] = useState<ReplacementRule[]>([]);
+  const [glossaryTerms, setGlossaryTerms] = useState<GlossaryTerm[]>([]);
   const [editingReplaceRule, setEditingReplaceRule] = useState<ReplacementRule | null>(null);
   const [pendingReplaceFind, setPendingReplaceFind] = useState('');
 
@@ -56,13 +57,15 @@ export const App: React.FC = () => {
 
   const loadBootstrap = async () => {
     try {
-      const [data, repRes, discRes] = await Promise.all([
+      const [data, repRes, discRes, glosRes] = await Promise.all([
         api.bootstrap(),
         api.listReplacements(),
         api.discoverFMs(),
+        api.listGlossary(),
       ]);
       setBoot(data);
       setReplacementRules(repRes.rules);
+      setGlossaryTerms(glosRes.terms || []);
       const fmsList = discRes.fms || [];
       const alFound = discRes.angelloader_found ?? true;
       setBaseGames(discRes.base_games || []);
@@ -419,9 +422,11 @@ export const App: React.FC = () => {
             projectId={activeProject.id}
             registers={boot.registers}
             replacementRules={replacementRules}
+            glossaryTerms={glossaryTerms}
             hasApiKey={boot.settings.has_api_key}
             translationEngine={boot.settings.translation_engine || 'gemini'}
             onProjectMutated={refreshActiveProject}
+            onGlossaryMutated={() => api.listGlossary().then((r) => setGlossaryTerms(r.terms || [])).catch(() => {})}
             onOpenSettings={() => setShowSettings(true)}
             onQuickAddGlossary={handleQuickAddGlossary}
             onOpenReplaceForWord={(word) => {
@@ -460,7 +465,10 @@ export const App: React.FC = () => {
         {activeTab === 'lore' && (
           <LoreCorpusWorkspace
             initialTermEn={quickGlossaryTermEn}
-            onGlossaryUpdated={refreshActiveProject}
+            onGlossaryUpdated={() => {
+              refreshActiveProject();
+              api.listGlossary().then((r) => setGlossaryTerms(r.terms || [])).catch(() => {});
+            }}
             notify={notify}
           />
         )}

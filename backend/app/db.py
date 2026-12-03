@@ -374,6 +374,16 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_segments_template
                 ON segments(project_id, template_group);
 
+            CREATE TABLE IF NOT EXISTS segment_variants (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+                model_label TEXT NOT NULL,
+                target_es TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_segment_variants_seg
+                ON segment_variants(segment_id);
+
             CREATE TABLE IF NOT EXISTS media_assets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -545,3 +555,43 @@ def save_style_guide_markdown(content: str) -> str:
 
 def get_faction_registers() -> dict[str, dict[str, str]]:
     return FACTION_REGISTERS
+
+
+def save_segment_variant(
+    conn: sqlite3.Connection,
+    segment_id: int,
+    model_label: str,
+    target_es: str,
+    preserve_previous: str = "",
+) -> None:
+    """Persist a model/manual translation version so users can compare/restore without re-translating."""
+    clean_es = (target_es or "").strip()
+    if not clean_es:
+        return
+    now = utc_now_iso()
+    prev_clean = (preserve_previous or "").strip()
+    if prev_clean and prev_clean != clean_es:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM segment_variants WHERE segment_id = ?",
+            (segment_id,),
+        ).fetchone()[0]
+        if cnt == 0:
+            conn.execute(
+                "INSERT INTO segment_variants(segment_id, model_label, target_es, created_at) VALUES (?, ?, ?, ?)",
+                (segment_id, "Anterior", prev_clean, now),
+            )
+
+    existing = conn.execute(
+        "SELECT id FROM segment_variants WHERE segment_id = ? AND model_label = ?",
+        (segment_id, model_label),
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE segment_variants SET target_es = ?, created_at = ? WHERE id = ?",
+            (clean_es, now, existing["id"]),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO segment_variants(segment_id, model_label, target_es, created_at) VALUES (?, ?, ?, ?)",
+            (segment_id, model_label, clean_es, now),
+        )

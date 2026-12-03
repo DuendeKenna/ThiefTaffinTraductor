@@ -15,7 +15,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { CorpusHit, ReplacementRule, ReviewFlag, Segment } from '../types';
+import type { CorpusHit, GlossaryTerm, ReplacementRule, ReviewFlag, Segment } from '../types';
 import {
   applyReplacementRulesClient,
   tokenizeWithReplacementRules,
@@ -25,9 +25,11 @@ interface Props {
   projectId: number;
   registers: Record<string, { label: string; guidance: string }>;
   replacementRules: ReplacementRule[];
+  glossaryTerms?: GlossaryTerm[];
   hasApiKey: boolean;
   translationEngine?: 'gemini' | 'nllb' | 'gguf';
   onProjectMutated: () => void;
+  onGlossaryMutated?: () => void;
   onOpenSettings: () => void;
   onQuickAddGlossary: (termEn: string, termEs?: string) => void;
   onOpenReplaceForWord: (findText: string) => void;
@@ -50,9 +52,11 @@ export const EditorWorkspace: React.FC<Props> = ({
   projectId,
   registers,
   replacementRules,
+  glossaryTerms = [],
   hasApiKey,
   translationEngine = 'gemini',
   onProjectMutated,
+  onGlossaryMutated,
   onOpenSettings,
   onQuickAddGlossary,
   onOpenReplaceForWord,
@@ -228,6 +232,23 @@ export const EditorWorkspace: React.FC<Props> = ({
     return segments.filter((s) => s.file_rel_path === selectedSegment.file_rel_path);
   }, [segments, selectedSegment]);
 
+  // Live Lore Glossary match against current English source text
+  const matchedGlossary = useMemo(() => {
+    if (!selectedSegment || !glossaryTerms.length) return [];
+    const src = selectedSegment.source_en;
+    const hits: GlossaryTerm[] = [];
+    for (const g of glossaryTerms) {
+      const term = (g.term_en || '').trim();
+      if (!term) continue;
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rx = new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i');
+      if (rx.test(src)) {
+        hits.push(g);
+      }
+    }
+    return hits.sort((a, b) => b.term_en.length - a.term_en.length);
+  }, [selectedSegment, glossaryTerms]);
+
   // Live client-side number check
   const missingNumbers = useMemo(() => {
     if (!selectedSegment || !draftEs.trim()) return [];
@@ -391,7 +412,9 @@ export const EditorWorkspace: React.FC<Props> = ({
     }
   };
 
-  const handleTranslateCurrentFileOrBatch = async (mode: 'file' | 'category' | 'all_pending') => {
+  const handleTranslateCurrentFileOrBatch = async (
+    mode: 'single' | 'file' | 'category' | 'all_pending'
+  ) => {
     if (translationEngine === 'gemini' && !hasApiKey) {
       onOpenSettings();
       return;
@@ -399,17 +422,21 @@ export const EditorWorkspace: React.FC<Props> = ({
     setTranslating(true);
     cancelTranslateRef.current = false;
     const scopeLabel =
-      mode === 'file' && selectedSegment
+      mode === 'single' && selectedSegment
+        ? `Texto actual: ${selectedSegment.file_rel_path} [${selectedSegment.entry_key}]`
+        : mode === 'file' && selectedSegment
         ? `Archivo: ${selectedSegment.file_rel_path}`
         : mode === 'category'
         ? `Categoría: ${CATEGORIES.find((c) => c.id === category)?.label || category}`
-        : 'Todos los pendientes del proyecto';
+        : 'Todos los pendientes del proyecto (sin TITLES.STR)';
 
     try {
       let localResolved = 0;
       let batches: number[][] = [];
 
-      if (mode === 'file' && selectedSegment) {
+      if (mode === 'single' && selectedSegment) {
+        batches = [[selectedSegment.id]];
+      } else if (mode === 'file' && selectedSegment) {
         const ids = fileSiblings.map((s) => s.id);
         batches = [ids.length ? ids : [selectedSegment.id]];
       } else {
@@ -427,7 +454,12 @@ export const EditorWorkspace: React.FC<Props> = ({
           status: 'pending',
           hide_base_matches: false,
         });
-        const pendingSegs = pendingRes.segments || [];
+        const rawPending = pendingRes.segments || [];
+        // Keep TITLES.STR pending until manually approved unless explicitly translating Titles/file/single
+        const pendingSegs =
+          mode === 'all_pending'
+            ? rawPending.filter((s) => s.category !== 'titles')
+            : rawPending;
 
         // Group by file_rel_path so multi-page books stay cohesive (smaller chunks for local GGUF)
         const BATCH_LIMIT = translationEngine === 'gguf' ? 6 : 24;
@@ -618,16 +650,38 @@ export const EditorWorkspace: React.FC<Props> = ({
   };
 
   const executePropagate = async () => {
-    if (!propFindEs.trim() || !propReplaceEs.trim()) return;
+    const findClean = propFindEs.trim();
+    const repClean = propReplaceEs.trim();
+    if (!findClean || !repClean) {
+      notify('Completá tanto el texto actual en español como el reemplazo.', 'info');
+      return;
+    }
+    if (findClean.toLowerCase() === repClean.toLowerCase()) {
+      notify('El texto actual y el reemplazo son iguales: cambiá "Texto actual en español" por la traducción vieja que querés reemplazar.', 'info');
+      return;
+    }
     try {
       const res = await api.propagateTerm(projectId, {
-        find_es: propFindEs,
-        replace_es: propReplaceEs,
+        find_es: findClean,
+        replace_es: repClean,
         term_en_for_glossary: propTermEn,
         save_to_glossary: Boolean(propTermEn.trim()),
       });
-      notify(`Reemplazo aplicado en ${res.updated_segments} segmentos de la misión.`, 'success');
+      if (draftEs.toLowerCase().includes(findClean.toLowerCase())) {
+        const rx = new RegExp(findClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+        setDraftEs((prev) => prev.replace(rx, repClean));
+      }
+      if (res.updated_segments > 0) {
+        notify(`Reemplazo aplicado en ${res.updated_segments} segmentos de la misión.`, 'success');
+      } else {
+        notify(
+          `No se encontró "${findClean}" en textos traducidos al español${propTermEn.trim() ? ' (término actualizado en el Glosario Lore)' : ''}.`,
+          'info'
+        );
+      }
       setShowPropagateBox(false);
+      if (propTermEn.trim() && onGlossaryMutated) onGlossaryMutated();
+      onProjectMutated();
       await fetchSegments(true);
     } catch (err: any) {
       notify(err.message, 'error');
@@ -1087,16 +1141,26 @@ export const EditorWorkspace: React.FC<Props> = ({
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
-                    onClick={() => handleTranslateCurrentFileOrBatch('file')}
+                    onClick={() => handleTranslateCurrentFileOrBatch('single')}
                     disabled={translating}
-                    title="Traduce todas las páginas/entradas de este archivo juntas manteniendo cohesión narrativa"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 cursor-pointer disabled:opacity-50"
+                    title={`Traduce únicamente este segmento actual con ${engineLabel}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer disabled:opacity-50"
                   >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    {fileSiblings.length > 1
-                      ? `Traducir archivo completo (${fileSiblings.length} págs.)`
-                      : `Traducir con ${engineLabel}`}
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Traducir solo este texto
                   </button>
+
+                  {fileSiblings.length > 1 && (
+                    <button
+                      onClick={() => handleTranslateCurrentFileOrBatch('file')}
+                      disabled={translating}
+                      title="Traduce todas las páginas/entradas de este archivo juntas manteniendo cohesión narrativa"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 cursor-pointer disabled:opacity-50"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      Traducir archivo completo ({fileSiblings.length} págs.)
+                    </button>
+                  )}
 
                   <button
                     onClick={handleQuickToggleReview}
@@ -1287,55 +1351,116 @@ export const EditorWorkspace: React.FC<Props> = ({
                   )}
 
                   <div className="space-y-2.5">
-                    {draftFlags.map((flag, idx) => (
-                      <div
-                        key={idx}
-                        className="bg-[#0e121b] border border-amber-500/25 rounded-md p-3 flex flex-col gap-2"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <span className="text-xs font-mono font-semibold text-amber-200">
-                              "{flag.term_en}"
-                            </span>
-                            {flag.term_es && (
-                              <span className="text-xs text-emerald-300 ml-2">→ "{flag.term_es}"</span>
-                            )}
-                            <p className="text-xs text-slate-400 mt-0.5">{flag.reason}</p>
+                    {draftFlags.map((flag, idx) => {
+                      const loreMatch = matchedGlossary.find(
+                        (g) => g.term_en.toLowerCase() === flag.term_en.trim().toLowerCase()
+                      );
+                      const hasAnyAlts =
+                        Boolean(loreMatch) || (flag.alternatives && flag.alternatives.length > 0);
+                      return (
+                        <div
+                          key={idx}
+                          className="bg-[#0e121b] border border-amber-500/25 rounded-md p-3 flex flex-col gap-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <span className="text-xs font-mono font-semibold text-amber-200">
+                                "{flag.term_en}"
+                              </span>
+                              {flag.term_es && (
+                                <span className="text-xs text-emerald-300 ml-2">→ "{flag.term_es}"</span>
+                              )}
+                              <p className="text-xs text-slate-400 mt-0.5">{flag.reason}</p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {(flag.term_es || loreMatch) && (
+                                <button
+                                  onClick={() => {
+                                    setPropFindEs(flag.term_es || '');
+                                    setPropReplaceEs(loreMatch?.term_es || flag.term_es || '');
+                                    setPropTermEn(flag.term_en);
+                                    setShowPropagateBox(true);
+                                  }}
+                                  className="text-[11px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                >
+                                  Propagar / Glosario
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {flag.term_es && (
-                              <button
-                                onClick={() => {
-                                  setPropFindEs(flag.term_es);
-                                  setPropReplaceEs(flag.term_es);
-                                  setPropTermEn(flag.term_en);
-                                  setShowPropagateBox(true);
-                                }}
-                                className="text-[11px] px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                              >
-                                Propagar / Glosario
-                              </button>
-                            )}
-                          </div>
-                        </div>
 
-                        {flag.alternatives && flag.alternatives.length > 0 && (
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[11px] text-slate-400">Alternativas sugeridas (clic para aplicar):</span>
-                            {flag.alternatives.map((alt, aIdx) => (
-                              <button
-                                key={aIdx}
-                                onClick={() => applyAlternativeChip(idx, alt)}
-                                className="px-2.5 py-0.5 rounded-full text-xs bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 transition cursor-pointer"
-                              >
-                                {alt}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                          {hasAnyAlts && (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] text-slate-400">Alternativas sugeridas (clic para aplicar):</span>
+                              {loreMatch && (
+                                <button
+                                  onClick={() => applyAlternativeChip(idx, loreMatch.term_es)}
+                                  title={`Término oficial del Glosario Lore (${loreMatch.term_en} → ${loreMatch.term_es})`}
+                                  className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-violet-500/25 hover:bg-violet-500/40 text-violet-200 border border-violet-400/50 transition cursor-pointer"
+                                >
+                                  Lore: {loreMatch.term_es}
+                                </button>
+                              )}
+                              {(flag.alternatives || [])
+                                .filter((alt) => !loreMatch || alt.toLowerCase() !== loreMatch.term_es.toLowerCase())
+                                .map((alt, aIdx) => (
+                                  <button
+                                    key={aIdx}
+                                    onClick={() => applyAlternativeChip(idx, alt)}
+                                    className="px-2.5 py-0.5 rounded-full text-xs bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 transition cursor-pointer"
+                                  >
+                                    {alt}
+                                  </button>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
+                </div>
+              )}
+
+              {/* Live Lore Glossary Suggestions matched from English source */}
+              {matchedGlossary.length > 0 && (
+                <div className="bg-violet-950/20 border border-violet-500/40 rounded-lg px-3.5 py-2.5 flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-violet-300 shrink-0">
+                    Glosario Lore:
+                  </span>
+                  {matchedGlossary.map((g) => (
+                    <div key={g.id} className="inline-flex items-center rounded-full bg-violet-500/20 border border-violet-400/45 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const rxEn = new RegExp(g.term_en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+                          if (rxEn.test(draftEs)) {
+                            setDraftEs((prev) => prev.replace(rxEn, g.term_es));
+                          } else {
+                            setDraftEs((prev) => (prev ? `${prev} ${g.term_es}` : g.term_es));
+                          }
+                          notify(`Lore aplicado: "${g.term_es}"`, 'info');
+                        }}
+                        title={`Clic para insertar o reemplazar "${g.term_en}" por "${g.term_es}" en la traducción`}
+                        className="px-2.5 py-0.5 text-xs text-violet-100 hover:bg-violet-500/30 cursor-pointer"
+                      >
+                        <span className="text-violet-300/80">{g.term_en}</span> →{' '}
+                        <strong className="text-violet-100">{g.term_es}</strong>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPropTermEn(g.term_en);
+                          setPropReplaceEs(g.term_es);
+                          setPropFindEs(selectedTargetSnippet || '');
+                          setShowPropagateBox(true);
+                        }}
+                        title="Abrir Propagar término prellenado con este Lore"
+                        className="px-2 py-0.5 text-[10px] font-semibold bg-violet-500/30 hover:bg-violet-500/50 text-violet-100 border-l border-violet-400/40 cursor-pointer"
+                      >
+                        Propagar
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -1409,6 +1534,33 @@ export const EditorWorkspace: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Saved Model Translation Variants for instant comparison/rollback */}
+                {selectedSegment.variants && selectedSegment.variants.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap bg-[#0b0d13] border border-slate-800 rounded-md px-2.5 py-1.5">
+                    <span className="text-[11px] text-slate-400 font-medium shrink-0">
+                      Versiones guardadas:
+                    </span>
+                    {selectedSegment.variants.map((v) => {
+                      const isActive = v.target_es.trim() === draftEs.trim();
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => setDraftEs(v.target_es)}
+                          title={v.target_es}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono border transition cursor-pointer ${
+                            isActive
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50 font-semibold'
+                              : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          {v.model_label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <textarea
                   ref={textareaRef}

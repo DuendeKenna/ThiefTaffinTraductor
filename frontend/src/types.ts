@@ -15,6 +15,14 @@ export interface ValidationIssue {
   entry_key?: string;
 }
 
+export interface SegmentVariant {
+  id: number;
+  segment_id?: number;
+  model_label: string;
+  target_es: string;
+  created_at: string;
+}
+
 export interface Segment {
   id: number;
   project_id: number;
@@ -36,6 +44,7 @@ export interface Segment {
   is_active_mission: number;
   updated_at: string;
   issues: ValidationIssue[];
+  variants?: SegmentVariant[];
 }
 
 export interface CategoryStat {

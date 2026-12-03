@@ -30,6 +30,7 @@ from .db import (
     get_faction_registers,
     get_settings,
     get_style_guide_markdown,
+    save_segment_variant,
     update_settings,
     utc_now_iso,
 )
@@ -646,6 +647,13 @@ def translate_segments_nllb(
             new_status = "needs_review" if has_review else "ai_draft"
             flags_json = json.dumps(flags, ensure_ascii=False)
 
+            save_segment_variant(
+                conn,
+                s["id"],
+                f"nllb/{model_id}",
+                tuned_es,
+                preserve_previous=s["target_es"],
+            )
             conn.execute(
                 """
                 UPDATE segments
@@ -848,6 +856,13 @@ def translate_segments_gguf(
                 new_status = "needs_review" if has_review else "ai_draft"
                 flags_json = json.dumps(flags, ensure_ascii=False)
 
+                save_segment_variant(
+                    conn,
+                    sid,
+                    f"gguf/{model_id}",
+                    tuned_es,
+                    preserve_previous=orig_seg["target_es"],
+                )
                 conn.execute(
                     """
                     UPDATE segments

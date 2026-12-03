@@ -361,6 +361,8 @@ def resolve_simple_segments_locally(
         if category:
             sql += " AND category = ?"
             params.append(category)
+        else:
+            sql += " AND category != 'titles'"
         if only_pending:
             sql += " AND status = 'pending'"
 

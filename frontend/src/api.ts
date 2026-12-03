@@ -149,7 +149,7 @@ export const api = {
       save_to_glossary?: boolean;
     }
   ) =>
-    requestJson<{ ok: boolean; updated_segments: number }>(
+    requestJson<{ ok: boolean; updated_segments: number; matched_en_segments?: number }>(
       `/api/projects/${projectId}/propagate-term`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
