@@ -1697,10 +1697,10 @@ def _read_text_safe(path: pathlib.Path) -> str:
     raw = path.read_bytes()
     for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
-            return raw.decode(enc)
+            return raw.decode(enc).replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             continue
-    return raw.decode("utf-8", errors="replace")
+    return raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def list_fm_info_files(project_id: int) -> dict[str, Any]:
