@@ -544,7 +544,7 @@ def api_list_segments(
         if category:
             sql += " AND category = ?"
             params.append(category)
-        if status:
+        if status and status != "with_warnings":
             sql += " AND status = ?"
             params.append(status)
         if only_needs_review:
@@ -598,6 +598,8 @@ def api_list_segments(
                 if d["target_es"].strip()
                 else []
             )
+            if status == "with_warnings" and not d["issues"]:
+                continue
             items.append(d)
         return {"segments": items}
     finally:

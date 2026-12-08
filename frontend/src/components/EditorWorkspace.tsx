@@ -272,8 +272,16 @@ export const EditorWorkspace: React.FC<Props> = ({
   // Live client-side number check
   const missingNumbers = useMemo(() => {
     if (!selectedSegment || !draftEs.trim()) return [];
-    const extractNums = (txt: string) =>
-      (txt.match(/\b\d[\d,.]*\b/g) || []).map((m) => m.replace(/^(\d{1,3})[,.](\d{3})$/, '$1$2'));
+    const extractNums = (txt: string) => {
+      const rx = /(?<![A-Za-z0-9])(\d+(?:[.,]\d+)*)(?=(?:g|gp|st|nd|rd|th|am|pm)?(?![A-Za-z0-9]))/gi;
+      const out: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = rx.exec(txt)) !== null) {
+        const raw = m[1];
+        out.push(/^\d{1,3}(?:[.,]\d{3})+$/.test(raw) ? raw.replace(/[.,]/g, '') : raw);
+      }
+      return out;
+    };
     const srcNums = extractNums(selectedSegment.source_en);
     const dstNums = extractNums(draftEs);
     return srcNums.filter((n) => !dstNums.includes(n));
@@ -856,6 +864,7 @@ export const EditorWorkspace: React.FC<Props> = ({
             <option value="pending">Pendientes</option>
             <option value="ai_draft">Borrador IA</option>
             <option value="needs_review">Con revisión A VER</option>
+            <option value="with_warnings">Con advertencias</option>
             <option value="approved">Aprobados</option>
             <option value="base_match">Match Juego Base</option>
           </select>
@@ -1145,6 +1154,7 @@ export const EditorWorkspace: React.FC<Props> = ({
               {segments.map((seg) => {
                 const active = seg.id === selectedId;
                 const hasError = seg.issues?.some((i) => i.level === 'error');
+                const hasWarning = !hasError && Boolean(seg.issues && seg.issues.length > 0);
                 return (
                   <button
                     key={seg.id}
@@ -1172,6 +1182,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                           </span>
                         )}
                         {hasError && <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />}
+                        {hasWarning && <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />}
                         {statusBadge(seg)}
                       </div>
                     </div>

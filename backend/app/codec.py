@@ -185,15 +185,21 @@ def encode_thief_spanish(text: str, target_kind: TargetKind = "book") -> bytes:
     return bytes(buf)
 
 
-_NUMBER_TOKEN_RE = re.compile(r"\b\d[\d,\.]*\b")
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(\d+(?:[.,]\d+)*)(?=(?:g|gp|st|nd|rd|th|am|pm)?(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
 
 
 def extract_significant_numbers(text: str) -> list[str]:
-    """Extract normalized numeric tokens (e.g., '5,000' / '5.000' -> '5000', '15274' -> '15274')."""
+    """Extract normalized numeric tokens (e.g., '2,400' / '2.400g' -> '2400', '15274' -> '15274')."""
     nums: list[str] = []
     for m in _NUMBER_TOKEN_RE.findall(text):
-        # Normalize thousands separators like 5,000 or 5.000 when followed by 3 digits
-        norm = re.sub(r"^(\d{1,3})[,\.](\d{3})$", r"\1\2", m)
+        # Normalize thousands separators like 5,000, 2.400, or 1.200.000
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", m):
+            norm = m.replace(".", "").replace(",", "")
+        else:
+            norm = m
         nums.append(norm)
     return nums
 
