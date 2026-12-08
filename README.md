@@ -1,12 +1,12 @@
 # ThiefTaffinTraductor (`TTT`)
 
 [![Status: Alpha](https://img.shields.io/badge/Estado-Desarrollo%20Alpha-orange.svg)](#estado-del-proyecto)
-[![Version](https://img.shields.io/badge/Versi%C3%B3n-0.1.0--alpha.1-amber.svg)](VERSION)
+[![Version](https://img.shields.io/badge/Versi%C3%B3n-0.1.0--alpha.2-amber.svg)](VERSION)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/OS-Windows%20%7C%20Linux%20%7C%20macOS-blue.svg)](#cómo-ejecutarlo-según-tu-sistema-operativo)
 [![Releases](https://img.shields.io/github/v/release/DuendeKenna/ThiefTaffinTraductor?include_prereleases&label=Descargas)](https://github.com/DuendeKenna/ThiefTaffinTraductor/releases)
 
-> **Estado del proyecto:** `TTT` se encuentra actualmente en **desarrollo Alpha** (`v0.1.0-alpha.1`). Es completamente funcional para traducir Fan Missions y campañas base, pero la interfaz, los flujos y los formatos pueden seguir evolucionando entre versiones.
+> **Estado del proyecto:** `TTT` se encuentra actualmente en **desarrollo Alpha** (`v0.1.0-alpha.2`). Es completamente funcional para traducir Fan Missions y campañas base, pero la interfaz, los flujos y los formatos pueden seguir evolucionando entre versiones.
 
 **ThiefTaffinTraductor (`TTT`)** es un estudio open-source, local, portable y multiplataforma para traducir **Fan Missions (FMs)** y **campañas originales** de *Thief: The Dark Project / Gold* (T1) y *Thief II: The Metal Age* (T2 / NewDark) a cualquier idioma.
 
