@@ -287,3 +287,18 @@ export interface AngelLoaderI18nState {
   sections: string[];
   entries: AngelLoaderI18nEntry[];
 }
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_name: string;
+  release_notes: string;
+  asset_name: string;
+  asset_url: string;
+  asset_size: number;
+  is_frozen: boolean;
+  repo_url: string;
+  error: string;
+}

@@ -1,6 +1,7 @@
 import type {
   AngelLoaderI18nEntry,
   AngelLoaderI18nState,
+  AppUpdateInfo,
   BaseGameEntry,
   BootstrapResponse,
   CorpusHit,
@@ -446,4 +447,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ entries }),
     }),
+
+  checkAppUpdate: () => requestJson<AppUpdateInfo>('/api/app/update-check'),
+
+  installAppUpdate: () =>
+    requestJson<{
+      ok: boolean;
+      restarting: boolean;
+      latest_version?: string;
+      message: string;
+    }>('/api/app/update-install', { method: 'POST' }),
 };

@@ -29,6 +29,7 @@ def main() -> None:
     sep = ";" if platform.system() == "Windows" else ":"
     add_data_arg = f"{FRONTEND_DIST}{sep}frontend/dist"
     angelloader_dir = ROOT / "angelloader"
+    version_file = ROOT / "VERSION"
     icon_path = ROOT / "assets" / "ttt.ico"
 
     cmd = [
@@ -45,6 +46,8 @@ def main() -> None:
         cmd.extend(["--icon", str(icon_path)])
     if angelloader_dir.exists():
         cmd.extend(["--add-data", f"{angelloader_dir}{sep}angelloader"])
+    if version_file.exists():
+        cmd.extend(["--add-data", f"{version_file}{sep}."])
 
     cmd.extend([
         "--paths",

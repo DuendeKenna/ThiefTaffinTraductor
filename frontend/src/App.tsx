@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowUpCircle,
   BookMarked,
   BrainCircuit,
   Download,
   Edit3,
+  ExternalLink,
   Film,
   Flag,
   FolderOpen,
   Languages,
+  Loader2,
   RefreshCw,
   Replace,
   ScrollText,
   Settings,
+  X,
 } from 'lucide-react';
 import { api } from './api';
 import { AngelLoaderWorkspace } from './components/AngelLoaderWorkspace';
@@ -21,7 +25,7 @@ import { MediaWorkspace } from './components/MediaWorkspace';
 import { ExportModal, FilesModal, LogsModal, SettingsModal } from './components/Modals';
 import { ReplaceWorkspace } from './components/ReplaceWorkspace';
 import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
-import type { BaseGameEntry, BootstrapResponse, DiscoveredFM, GlossaryTerm, ProjectSummary, ReplacementRule } from './types';
+import type { AppUpdateInfo, BaseGameEntry, BootstrapResponse, DiscoveredFM, GlossaryTerm, ProjectSummary, ReplacementRule } from './types';
 
 type TabId = 'editor' | 'replace' | 'media' | 'lore' | 'style' | 'angelloader';
 
@@ -40,6 +44,10 @@ export const App: React.FC = () => {
   const [showFiles, setShowFiles] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [quickGlossaryTermEn, setQuickGlossaryTermEn] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   // Replacement dictionary & Glossary state shared across tabs
   const [replacementRules, setReplacementRules] = useState<ReplacementRule[]>([]);
@@ -168,8 +176,47 @@ export const App: React.FC = () => {
     }
   };
 
+  const checkUpdates = async (silent = false) => {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.checkAppUpdate();
+      setUpdateInfo(info);
+      if (info.update_available && !silent) {
+        notify(`¡Nueva versión disponible: v${info.latest_version}!`, 'info');
+      } else if (!info.update_available && !silent) {
+        notify(
+          info.error ? info.error : `Estás usando la última versión (v${info.current_version}).`,
+          info.error ? 'error' : 'success'
+        );
+      }
+    } catch (err: any) {
+      if (!silent) notify(err.message || 'No se pudo comprobar actualizaciones', 'error');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    try {
+      const res = await api.installAppUpdate();
+      notify(res.message, 'success');
+      if (res.restarting) {
+        setTimeout(() => {
+          window.location.reload();
+        }, 4500);
+      } else {
+        setInstallingUpdate(false);
+      }
+    } catch (err: any) {
+      setInstallingUpdate(false);
+      notify(err.message || 'Error al instalar la actualización', 'error');
+    }
+  };
+
   useEffect(() => {
     loadBootstrap();
+    checkUpdates(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -400,6 +447,39 @@ export const App: React.FC = () => {
             </>
           )}
 
+          {updateInfo?.update_available && (
+            <button
+              onClick={() => setShowUpdateModal(true)}
+              title={`Nueva versión v${updateInfo.latest_version} disponible en GitHub`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 animate-pulse cursor-pointer"
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5" />
+              Actualizar v{updateInfo.latest_version}
+            </button>
+          )}
+
+          <button
+            onClick={() => {
+              setShowUpdateModal(true);
+              checkUpdates(true);
+            }}
+            title="Ver versión actual y buscar actualizaciones en GitHub"
+            className="px-2 py-1.5 rounded-md text-[11px] font-mono bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+          >
+            v{updateInfo?.current_version || '0.1.0-alpha.1'}
+          </button>
+
+          <a
+            href={updateInfo?.repo_url || 'https://github.com/DuendeKenna/ThiefTaffinTraductor'}
+            target="_blank"
+            rel="noreferrer"
+            title="Abrir repositorio del proyecto en GitHub"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-sky-300 border border-slate-700"
+          >
+            GitHub
+            <ExternalLink className="w-3 h-3" />
+          </a>
+
           <button
             onClick={() => setShowLogs(true)}
             title="Ver archivo data/errors.log"
@@ -540,6 +620,96 @@ export const App: React.FC = () => {
       )}
 
       <LogsModal open={showLogs} onClose={() => setShowLogs(false)} />
+
+      {/* App Update Modal */}
+      {showUpdateModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-[#131824] border border-slate-700 rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
+                <ArrowUpCircle className="w-4 h-4" /> Actualizaciones de ThiefTaffinTraductor (GitHub)
+              </h3>
+              <button
+                onClick={() => setShowUpdateModal(false)}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Versión instalada:</span>
+                <code className="text-slate-200">v{updateInfo?.current_version || '0.1.0-alpha.1'}</code>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Última en GitHub:</span>
+                <code className={updateInfo?.update_available ? 'text-emerald-300 font-bold' : 'text-slate-200'}>
+                  v{updateInfo?.latest_version || updateInfo?.current_version || '0.1.0-alpha.1'}
+                </code>
+              </div>
+              {updateInfo?.error && (
+                <p className="text-rose-300 pt-1">{updateInfo.error}</p>
+              )}
+              {!updateInfo?.error && !updateInfo?.update_available && (
+                <p className="text-emerald-300 pt-1">
+                  Tenés la última versión publicada disponible.
+                </p>
+              )}
+              {updateInfo?.update_available && (
+                <p className="text-amber-300 pt-1 font-medium">
+                  Hay una nueva versión disponible ({updateInfo.release_name || `v${updateInfo.latest_version}`}).
+                </p>
+              )}
+            </div>
+
+            {updateInfo?.release_notes && (
+              <div className="bg-[#0b0d13] border border-slate-800 rounded-lg p-3 max-h-48 overflow-y-auto text-xs text-slate-300 whitespace-pre-wrap font-mono">
+                {updateInfo.release_notes}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => checkUpdates(false)}
+                  disabled={checkingUpdate || installingUpdate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  Buscar ahora
+                </button>
+                <a
+                  href={updateInfo?.release_url || 'https://github.com/DuendeKenna/ThiefTaffinTraductor/releases'}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs"
+                >
+                  Ver en GitHub <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              {updateInfo?.update_available && (
+                <button
+                  onClick={handleInstallUpdate}
+                  disabled={installingUpdate}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                >
+                  {installingUpdate ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Actualizando y reiniciando...
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUpCircle className="w-3.5 h-3.5" /> Actualizar ahora
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Banner */}
       {toast && (

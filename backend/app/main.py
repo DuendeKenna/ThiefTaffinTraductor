@@ -89,6 +89,7 @@ from .replacements import (
     apply_rules_to_project,
     list_replacement_rules,
 )
+from .updater import check_for_updates, get_app_version, install_latest_update
 
 
 @asynccontextmanager
@@ -126,8 +127,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Thief Lore & Translation Studio (ES-AR)",
-    version="1.0.0",
+    title="ThiefTaffinTraductor (Keeper's Desk)",
+    version=get_app_version(),
     lifespan=lifespan,
 )
 
@@ -448,6 +449,25 @@ def api_translate_angelloader_missing(req: TranslateAngelLoaderReq):
     except Exception as exc:
         log_error("api_translate_angelloader_missing", exc)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# App Version & GitHub Self-Update Endpoints
+# ==============================================================================
+
+
+@app.get("/api/app/update-check")
+def api_app_update_check():
+    return check_for_updates()
+
+
+@app.post("/api/app/update-install")
+def api_app_update_install():
+    try:
+        return install_latest_update()
+    except Exception as exc:
+        log_error("api_app_update_install", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ==============================================================================

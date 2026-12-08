@@ -110,9 +110,9 @@ El script actualiza `VERSION`, agrega los commits recientes a `CHANGELOG.md`, cr
 
 - Tu **API Key de Gemini**, tu base SQLite (`data/thief_translator.sqlite3`), los modelos descargados (`data/models/`) y los logs (`data/errors.log`) se guardan **exclusivamente en tu PC** y están excluidos en [`.gitignore`](.gitignore).
 
-## Contribuir
+## Contribuciones y Pull Requests
 
-¡Toda ayuda de la comunidad de Thief es bienvenida! Consultá [CONTRIBUTING.md](CONTRIBUTING.md) para sumar idiomas, mejorar el glosario o enviar Pull Requests.
+> **Estado: en stand by.** Mientras el proyecto siga en desarrollo Alpha activo, las contribuciones externas y los Pull Requests están **en pausa** (no se están revisando ni integrando PRs por el momento). Si querés adaptar el código para tu uso personal, sos libre de hacer un *fork* bajo la licencia MIT.
 
 ## Créditos
 
