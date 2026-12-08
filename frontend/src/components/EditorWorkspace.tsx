@@ -83,6 +83,26 @@ export const EditorWorkspace: React.FC<Props> = ({
     stats?: { translated: number; local: number; templates: number; review: number; model?: string };
   } | null>(null);
   const cancelTranslateRef = useRef(false);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const translateMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showTranslateMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (translateMenuRef.current && !translateMenuRef.current.contains(e.target as Node)) {
+        setShowTranslateMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowTranslateMenu(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showTranslateMenu]);
 
   // Filters
   const [category, setCategory] = useState('');
@@ -413,21 +433,28 @@ export const EditorWorkspace: React.FC<Props> = ({
   };
 
   const handleTranslateCurrentFileOrBatch = async (
-    mode: 'single' | 'file' | 'category' | 'all_pending'
+    mode: 'single' | 'file' | 'category' | 'all_pending',
+    includeAlreadyTranslated = false
   ) => {
+    setShowTranslateMenu(false);
     if (translationEngine === 'gemini' && !hasApiKey) {
       onOpenSettings();
       return;
     }
     setTranslating(true);
     cancelTranslateRef.current = false;
+    const catLabel = CATEGORIES.find((c) => c.id === category)?.label || category;
     const scopeLabel =
       mode === 'single' && selectedSegment
         ? `Texto actual: ${selectedSegment.file_rel_path} [${selectedSegment.entry_key}]`
         : mode === 'file' && selectedSegment
         ? `Archivo: ${selectedSegment.file_rel_path}`
         : mode === 'category'
-        ? `Categoría: ${CATEGORIES.find((c) => c.id === category)?.label || category}`
+        ? includeAlreadyTranslated
+          ? `Todos los textos de la categoría: ${catLabel}`
+          : `Pendientes de la categoría: ${catLabel}`
+        : includeAlreadyTranslated
+        ? 'Todos los textos del proyecto (sin TITLES.STR)'
         : 'Todos los pendientes del proyecto (sin TITLES.STR)';
 
     try {
@@ -443,30 +470,34 @@ export const EditorWorkspace: React.FC<Props> = ({
         setTranslateModal({
           phase: 'running',
           title: 'Preparando lotes de traducción...',
-          detail: `${scopeLabel} — resolviendo ítems simples con Diccionario Local...`,
+          detail: includeAlreadyTranslated
+            ? `${scopeLabel} — recolectando todos los textos para retraducir...`
+            : `${scopeLabel} — resolviendo ítems simples con Diccionario Local...`,
         });
         const catParam = mode === 'category' ? category : '';
-        const locRes = await api.resolveLocal(projectId, catParam);
-        localResolved = locRes.resolved_count || 0;
+        if (!includeAlreadyTranslated) {
+          const locRes = await api.resolveLocal(projectId, catParam);
+          localResolved = locRes.resolved_count || 0;
+        }
 
-        const pendingRes = await api.listSegments(projectId, {
+        const listRes = await api.listSegments(projectId, {
           category: catParam,
-          status: 'pending',
+          status: includeAlreadyTranslated ? '' : 'pending',
           hide_base_matches: false,
         });
-        const rawPending = pendingRes.segments || [];
+        const rawSegs = listRes.segments || [];
         // Keep TITLES.STR pending until manually approved unless explicitly translating Titles/file/single
-        const pendingSegs =
+        const targetSegs =
           mode === 'all_pending'
-            ? rawPending.filter((s) => s.category !== 'titles')
-            : rawPending;
+            ? rawSegs.filter((s) => s.category !== 'titles')
+            : rawSegs;
 
         // Group by file_rel_path so multi-page books stay cohesive (smaller chunks for local GGUF)
         const BATCH_LIMIT = translationEngine === 'gguf' ? 6 : 24;
         const SOFT_BREAK = translationEngine === 'gguf' ? 3 : 12;
         let curBatch: number[] = [];
         let lastFile = '';
-        for (const seg of pendingSegs) {
+        for (const seg of targetSegs) {
           if (
             curBatch.length >= BATCH_LIMIT ||
             (curBatch.length >= SOFT_BREAK && seg.file_rel_path !== lastFile)
@@ -483,10 +514,14 @@ export const EditorWorkspace: React.FC<Props> = ({
       if (batches.length === 0) {
         setTranslateModal({
           phase: 'success',
-          title: `Sin pendientes para ${engineLabel}`,
+          title: includeAlreadyTranslated
+            ? `Sin textos para ${engineLabel}`
+            : `Sin pendientes para ${engineLabel}`,
           detail:
             localResolved > 0
               ? `El Diccionario Local resolvió ${localResolved} textos simples sin necesidad de gastar IA.`
+              : includeAlreadyTranslated
+              ? `No hay textos para traducir en ${scopeLabel}.`
               : `No quedan textos pendientes en ${scopeLabel}.`,
           stats: { translated: 0, local: localResolved, templates: 0, review: 0 },
         });
@@ -834,18 +869,52 @@ export const EditorWorkspace: React.FC<Props> = ({
             Diccionario Local (sin IA)
           </button>
 
-          <button
-            onClick={() => handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending')}
-            disabled={translating}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            {translating
-              ? `Traduciendo con ${engineLabel}...`
-              : category
-              ? 'Traducir pendientes de categoría'
-              : `Traducir pendientes con ${engineLabel}`}
-          </button>
+          <div className="relative" ref={translateMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowTranslateMenu((v) => !v)}
+              disabled={translating}
+              title="Elegir si traducir solo pendientes o retraducir todos los textos"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {translating
+                ? `Traduciendo con ${engineLabel}...`
+                : category
+                ? `Traducir categoría (${engineLabel})`
+                : `Traducir con ${engineLabel}`}
+              {!translating && <ChevronDown className="w-3.5 h-3.5 opacity-80" />}
+            </button>
+
+            {showTranslateMenu && !translating && (
+              <div className="absolute right-0 mt-1.5 w-72 z-40 bg-[#131824] border border-slate-700 rounded-lg shadow-2xl py-1 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', false)
+                  }
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 transition-colors cursor-pointer border-b border-slate-800/80"
+                >
+                  <div className="text-xs font-semibold text-amber-300">Solo pendientes</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                    Traduce únicamente los textos que todavía están sin traducir.
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', true)
+                  }
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-semibold text-slate-100">Todos (retraducir)</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                    Genera una nueva traducción para todos los textos (conserva las anteriores en Versiones guardadas).
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
         )}
       </div>
