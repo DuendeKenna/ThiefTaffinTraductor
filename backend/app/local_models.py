@@ -880,10 +880,22 @@ def translate_segments_gguf(
                 for s in batch
             ]
 
+            arg_rules = (
+                "\nMANDATORY ARGENTINE/RIOPLATENSE RULES (unless register is hammerite_liturgical):\n"
+                "- If source_text is ALREADY in Spain/neutral Spanish (e.g. 'Por aquí! Tiene una espada!'), "
+                "DO NOT copy it verbatim: actively rewrite it into natural Argentine Spanish (e.g. '¡Por acá! ¡Tiene una espada!').\n"
+                "- ALWAYS convert: aquí -> acá, allí -> allá/ahí, tú -> vos, contigo -> con vos, para/a/de ti -> para/a/de vos, "
+                "tuteo verbs/imperatives (tienes->tenés, puedes->podés, quieres->querés, sabes->sabés, eres->sos, fíjate->fijate, "
+                "encuentra->encontrá, date prisa->apurate, has visto->viste), vosotros -> ustedes, coger -> agarrar, coste -> costo, "
+                "chaval -> pibe/muchacho, enfadado -> enojado.\n"
+                if target_lang == "spa_Latn_AR"
+                else ""
+            )
+
             system_prompt = (
                 f"You are an expert literary video game translator translating Thief: The Dark Project / Thief 2 "
                 f"from {src_label} into {tgt_label}.\n"
-                f"{style_guide[:700]}\n\n{lore_ctx[:700]}\n\n"
+                f"{style_guide[:700]}\n\n{lore_ctx[:700]}\n{arg_rules}\n"
                 "STRICT OUTPUT FORMAT: Return ONLY a valid JSON array with one object per input item:\n"
                 '[{"segment_id": 123, "target_text": "...", "needs_review": false}]\n'
                 "Keep numeric codes intact and preserve line breaks (\\n) where appropriate."

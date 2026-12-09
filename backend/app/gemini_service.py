@@ -357,7 +357,10 @@ def translate_segments_cohesive(
                         "source_en": s["source_en"],
                         **(
                             {"reference_es_previa": s["reference_es"]}
-                            if (s.get("reference_es") or "").strip()
+                            if (
+                                (s.get("reference_es") or "").strip()
+                                and (s.get("reference_es") or "").strip() != (s["source_en"] or "").strip()
+                            )
                             else {}
                         ),
                     }
@@ -379,7 +382,16 @@ def translate_segments_cohesive(
                 "y adaptarla con naturalidad al español argentino/rioplatense según el registro de la facción.\n"
                 "5. NO escribas literalmente '[a ver]' dentro de `target_es` (`target_es` debe quedar limpio y jugable); "
                 "en cambio, poné `needs_review = true` y detallá cada término dudoso, neologismo, calle/taberna o juego de palabras "
-                "en `review_flags` con 2-3 buenas alternativas para edición humana rápida."
+                "en `review_flags` con 2-3 buenas alternativas para edición humana rápida.\n"
+                "6. ADAPTACIÓN ARGENTINA/RIOPLATENSE OBLIGATORIA (salvo registro `hammerite_liturgical` con inglés arcaico):\n"
+                "   - Si `source_en` YA está escrito en español neutro o de España (por ejemplo, textos base de ClanDLAN como "
+                "'Por aquí! Tiene una espada!'), NO lo devuelvas copiado igual: reescribilo activamente al español argentino/rioplatense "
+                "natural (ej. '¡Por acá! ¡Tiene una espada!').\n"
+                "   - Reemplazá SIEMPRE los giros neutros o peninsulares por su equivalente rioplatense natural: "
+                "`aquí` -> `acá`, `allí` -> `allá`/`ahí`, `tú` -> `vos`, `contigo` -> `con vos`, `a/de/para/por ti` -> `a/de/para/por vos`, "
+                "verbos e imperativos de tuteo (`tienes`, `puedes`, `quieres`, `sabes`, `eres`, `encuentra`, `fíjate`, `llévate`, `date prisa`, `has visto`) "
+                "-> voseo (`tenés`, `podés`, `querés`, `sabés`, `sos`, `encontrá`, `fijate`, `llevate`, `apurate`, `viste`), "
+                "`vosotros` -> `ustedes`, `coger` -> `agarrar`/`tomar`, `coste` -> `costo`, `chaval` -> `pibe`/`muchacho`, `enfadado` -> `enojado`."
             )
 
             user_prompt = (
