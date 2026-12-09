@@ -215,6 +215,15 @@ export const api = {
       { method: 'POST' }
     ),
 
+  translateMediaCues: (projectId: number, mediaId: number, cues?: MediaCue[]) =>
+    requestJson<{ ok: boolean; cues: MediaCue[]; model_used: string }>(
+      `/api/projects/${projectId}/media/${mediaId}/translate-cues`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ cues }),
+      }
+    ),
+
   saveMediaCues: (
     projectId: number,
     mediaId: number,

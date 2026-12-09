@@ -552,6 +552,7 @@ export const App: React.FC = () => {
           <MediaWorkspace
             projectId={activeProject.id}
             hasApiKey={boot.settings.has_api_key}
+            translationEngine={boot.settings.translation_engine}
             onOpenSettings={() => setShowSettings(true)}
             notify={notify}
           />

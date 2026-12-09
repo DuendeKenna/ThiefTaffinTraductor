@@ -1036,3 +1036,134 @@ def translate_text_snippet(text: str) -> dict[str, str]:
     translated = (resp.text or "").strip()
     out_text = apply_replacement_rules(translated, active_replacements, "books")
     return {"translated": out_text, "model_used": f"gemini/{used_model}"}
+
+
+def translate_media_cues_active_engine(texts: list[str]) -> tuple[list[str], str]:
+    """Translate a list of subtitle cue lines using the currently configured translation engine."""
+    if not texts:
+        return [], ""
+
+    settings = get_settings()
+    engine = (settings.get("translation_engine") or "gemini").strip().lower()
+    model_id = (settings.get("local_model_id") or "nllb-600m").strip()
+    source_lang = (settings.get("source_lang") or "eng_Latn").strip()
+    target_lang = (settings.get("target_lang") or "spa_Latn_AR").strip()
+
+    src_info = get_language_entry(source_lang, LANGUAGE_OPTIONS[0])
+    tgt_info = get_language_entry(target_lang, LANGUAGE_OPTIONS[1])
+    style_guide = get_style_guide_markdown() if target_lang == "spa_Latn_AR" else ""
+
+    conn = get_conn()
+    try:
+        active_replacements = list_replacement_rules(conn=conn, only_enabled=True)
+    finally:
+        conn.close()
+
+    non_empty_indices = [i for i, t in enumerate(texts) if (t or "").strip()]
+    out_lines = list(texts)
+    if not non_empty_indices:
+        return out_lines, engine
+
+    if engine == "nllb":
+        if model_id not in ("nllb-600m", "nllb-1.3b"):
+            model_id = "nllb-600m"
+        translator, sp = _get_nllb_runner(model_id)
+        tokenized = [
+            [src_info["nllb_code"]] + sp.encode(texts[i].strip(), out_type=str) + ["</s>"]
+            for i in non_empty_indices
+        ]
+        res_list = translator.translate_batch(
+            tokenized,
+            target_prefix=[[tgt_info["nllb_code"]]] * len(tokenized),
+            beam_size=2,
+            max_decoding_length=256,
+        )
+        for i, tr_res in zip(non_empty_indices, res_list):
+            hyp = tr_res.hypotheses[0]
+            if hyp and hyp[0] == tgt_info["nllb_code"]:
+                hyp = hyp[1:]
+            tr = sp.decode(hyp).strip()
+            out_lines[i] = apply_replacement_rules(tr, active_replacements, "subtitles")
+        return out_lines, f"nllb/{model_id}"
+
+    if engine == "gguf":
+        if model_id not in ("qwen2.5-3b", "gemma-3-4b"):
+            model_id = "qwen2.5-3b"
+        _ensure_llama_server_running(model_id)
+        sys_msg = (
+            f"You are an expert literary translator for Thief video/audio subtitles translating from "
+            f"{src_info['prompt']} to {tgt_info['prompt']}.\n"
+            f"{style_guide[:500]}\n"
+            "STRICT OUTPUT FORMAT: Return ONLY a valid JSON array with one object per input item:\n"
+            '[{"idx": 0, "text": "..."}]\n'
+            "Preserve Thief lore proper nouns (Garrett, Hammerites, Keepers, Mechanists, Pagans)."
+        )
+        for start in range(0, len(non_empty_indices), 10):
+            chunk_ids = non_empty_indices[start : start + 10]
+            items = [{"idx": i, "text": texts[i].strip()} for i in chunk_ids]
+            raw = _call_llama_chat(
+                sys_msg,
+                json.dumps(items, ensure_ascii=False, indent=2),
+                max_tokens=1536,
+                model_id=model_id,
+            )
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.DOTALL)
+            m_arr = re.search(r"\[.*\]", cleaned, re.DOTALL)
+            if m_arr:
+                cleaned = m_arr.group(0)
+            parsed_map: dict[int, str] = {}
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, list):
+                    for obj in parsed:
+                        if isinstance(obj, dict) and "idx" in obj:
+                            parsed_map[int(obj["idx"])] = str(obj.get("text") or "").strip()
+            except Exception:
+                parsed_map = {}
+
+            for i in chunk_ids:
+                tr = parsed_map.get(i)
+                if not tr:
+                    tr = _call_llama_chat(
+                        f"Translate this Thief subtitle line from {src_info['prompt']} to {tgt_info['prompt']}. Return ONLY the translated line.",
+                        texts[i].strip(),
+                        max_tokens=384,
+                        model_id=model_id,
+                    ).strip()
+                out_lines[i] = apply_replacement_rules(tr, active_replacements, "subtitles")
+        return out_lines, f"gguf/{model_id}"
+
+    # Default: Gemini API
+    from google.genai import types
+    from .gemini_service import _generate_with_retry, _get_client_and_model
+
+    client, gem_model = _get_client_and_model()
+    used_model_name = gem_model
+    for start in range(0, len(non_empty_indices), 25):
+        chunk_ids = non_empty_indices[start : start + 25]
+        items = [{"idx": i, "text": texts[i].strip()} for i in chunk_ids]
+        prompt = (
+            f"Sos un traductor experto en el universo Thief (Dark Project / Metal Age).\n"
+            f"Traducí estas líneas de subtítulos de cinemáticas/diálogos de {src_info['prompt']} a {tgt_info['prompt']}.\n"
+            f"{style_guide[:700]}\n"
+            "Devolvé ÚNICAMENTE un JSON array válido con formato [{\"idx\": 0, \"text\": \"...\"}].\n\n"
+            + json.dumps(items, ensure_ascii=False, indent=2)
+        )
+        resp, used_model_name = _generate_with_retry(
+            client,
+            gem_model,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.3),
+        )
+        raw = (resp.text or "").strip()
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL)
+        m_arr = re.search(r"\[.*\]", cleaned, re.DOTALL)
+        if m_arr:
+            cleaned = m_arr.group(0)
+        parsed = json.loads(cleaned)
+        parsed_map = {int(obj["idx"]): str(obj.get("text") or "").strip() for obj in parsed if isinstance(obj, dict) and "idx" in obj}
+        for i in chunk_ids:
+            tr = parsed_map.get(i, "").strip()
+            if tr:
+                out_lines[i] = apply_replacement_rules(tr, active_replacements, "subtitles")
+    return out_lines, f"gemini/{used_model_name}"

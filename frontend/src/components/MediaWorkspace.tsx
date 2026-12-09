@@ -21,6 +21,7 @@ import type { MediaAsset, MediaCue } from '../types';
 interface Props {
   projectId: number;
   hasApiKey: boolean;
+  translationEngine?: 'gemini' | 'nllb' | 'gguf';
   onOpenSettings: () => void;
   notify: (msg: string, kind?: 'success' | 'info' | 'error') => void;
 }
@@ -37,9 +38,17 @@ function formatTimecode(ms: number): string {
 export const MediaWorkspace: React.FC<Props> = ({
   projectId,
   hasApiKey,
+  translationEngine = 'gemini',
   onOpenSettings,
   notify,
 }) => {
+  const engineLabel =
+    translationEngine === 'nllb'
+      ? 'NLLB-200 Local'
+      : translationEngine === 'gguf'
+      ? 'LLM Local (GGUF)'
+      : 'Gemini';
+
   const [mediaList, setMediaList] = useState<MediaAsset[]>([]);
   const [barkCount, setBarkCount] = useState(0);
   const [includeBarks, setIncludeBarks] = useState(false);
@@ -51,6 +60,7 @@ export const MediaWorkspace: React.FC<Props> = ({
   const [cues, setCues] = useState<MediaCue[]>([]);
   const [speaker, setSpeaker] = useState('');
   const [transcribing, setTranscribing] = useState(false);
+  const [translatingCues, setTranslatingCues] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -155,6 +165,31 @@ export const MediaWorkspace: React.FC<Props> = ({
       notify(err.message || 'Error al transcribir audio con Gemini', 'error');
     } finally {
       setTranscribing(false);
+    }
+  };
+
+  const handleTranslateCues = async () => {
+    if (!selected) return;
+    if (translationEngine === 'gemini' && !hasApiKey) {
+      onOpenSettings();
+      return;
+    }
+    if (cues.length === 0) {
+      notify('Todavía no hay líneas de subtítulo para traducir.', 'info');
+      return;
+    }
+    setTranslatingCues(true);
+    try {
+      const res = await api.translateMediaCues(projectId, selected.id, cues);
+      setCues(res.cues);
+      setMediaList((prev) =>
+        prev.map((m) => (m.id === selected.id ? { ...m, cues: res.cues, transcribed: 1 } : m))
+      );
+      notify(`Subtítulos traducidos con ${res.model_used || engineLabel}.`, 'success');
+    } catch (err: any) {
+      notify(err.message || `Error al traducir subtítulos con ${engineLabel}`, 'error');
+    } finally {
+      setTranslatingCues(false);
     }
   };
 
@@ -511,13 +546,39 @@ export const MediaWorkspace: React.FC<Props> = ({
 
             {/* AI & Save Actions */}
             <div className="grid grid-cols-1 gap-2">
+              {cues.length > 0 && (
+                <button
+                  onClick={handleTranslateCues}
+                  disabled={translatingCues || transcribing}
+                  title={`Traduce las líneas existentes de subtítulos usando el motor activo en Config (${engineLabel})`}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  {translatingCues
+                    ? `Traduciendo subtítulos con ${engineLabel}...`
+                    : `Traducir subtítulos con ${engineLabel}`}
+                </button>
+              )}
               <button
                 onClick={handleTranscribeWithGemini}
-                disabled={transcribing}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 cursor-pointer disabled:opacity-50"
+                disabled={transcribing || translatingCues}
+                title={
+                  translationEngine === 'gemini'
+                    ? 'Escucha el audio/video y genera transcripción con tiempos y traducción al español.'
+                    : `La transcripción de audio crudo requiere Gemini multimodal (los modelos locales como ${engineLabel} solo traducen texto).`
+                }
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                  cues.length > 0
+                    ? 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700'
+                    : 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950'
+                }`}
               >
                 <Sparkles className="w-4 h-4" />
-                {transcribing ? 'Transcribiendo y traduciendo...' : 'Transcribir y Traducir Audio con Gemini'}
+                {transcribing
+                  ? 'Transcribiendo y traduciendo...'
+                  : translationEngine === 'gemini'
+                  ? 'Transcribir y Traducir Audio con Gemini'
+                  : 'Transcribir Audio (requiere Gemini multimodal)'}
               </button>
               <button
                 onClick={handleSaveCues}
@@ -556,8 +617,14 @@ export const MediaWorkspace: React.FC<Props> = ({
             <div className="text-xs text-slate-400 py-14 text-center max-w-sm mx-auto space-y-2">
               <p>Este archivo todavía no tiene líneas de subtítulo.</p>
               <p className="text-slate-500">
-                Podés usar <strong>Transcribir y Traducir Audio con Gemini</strong> a la izquierda, o darle Play al video
-                e ir tocando <strong>Insertar subtítulo</strong>.
+                Podés usar{' '}
+                <strong>
+                  {translationEngine === 'gemini'
+                    ? 'Transcribir y Traducir Audio con Gemini'
+                    : 'Transcribir Audio (requiere Gemini multimodal)'}
+                </strong>{' '}
+                a la izquierda, o darle Play al video e ir tocando <strong>Insertar subtítulo</strong> (y luego traducir
+                las líneas con <strong>{engineLabel}</strong>).
               </p>
             </div>
           ) : (

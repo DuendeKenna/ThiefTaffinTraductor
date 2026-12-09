@@ -112,6 +112,9 @@ export const EditorWorkspace: React.FC<Props> = ({
 
   // Selected segment & draft state
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const lastClickedIdRef = useRef<number | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [draftEs, setDraftEs] = useState('');
   const [draftRegister, setDraftRegister] = useState('garrett');
   const [draftNote, setDraftNote] = useState('');
@@ -197,10 +200,19 @@ export const EditorWorkspace: React.FC<Props> = ({
           selectSegmentObj(res.segments[0]);
         } else {
           const fresh = res.segments.find((s) => s.id === selectedId);
-          if (fresh) selectSegmentObj(fresh);
+          if (fresh) {
+            populateDraftFields(fresh);
+            const validIds = new Set(res.segments.map((s) => s.id));
+            setSelectedIds((prev) => {
+              const kept = prev.filter((id) => validIds.has(id));
+              return kept.length > 0 ? kept : [fresh.id];
+            });
+          }
         }
       } else {
         setSelectedId(null);
+        setSelectedIds([]);
+        lastClickedIdRef.current = null;
       }
     } catch (err: any) {
       notify(err.message || 'Error al cargar segmentos', 'error');
@@ -227,7 +239,7 @@ export const EditorWorkspace: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
-  const selectSegmentObj = (seg: Segment) => {
+  const populateDraftFields = (seg: Segment) => {
     setSelectedId(seg.id);
     setDraftEs(seg.target_es);
     setDraftRegister(seg.register_hint || 'garrett');
@@ -241,10 +253,48 @@ export const EditorWorkspace: React.FC<Props> = ({
     setShowManualFlagBox(false);
   };
 
+  const selectSegmentObj = (seg: Segment) => {
+    populateDraftFields(seg);
+    setSelectedIds([seg.id]);
+    lastClickedIdRef.current = seg.id;
+  };
+
+  const handleSegmentRowClick = (seg: Segment, e: React.MouseEvent) => {
+    if (e.shiftKey) {
+      window.getSelection()?.removeAllRanges();
+      const anchorId = lastClickedIdRef.current ?? selectedId ?? seg.id;
+      const anchorIdx = segments.findIndex((s) => s.id === anchorId);
+      const targetIdx = segments.findIndex((s) => s.id === seg.id);
+      if (anchorIdx >= 0 && targetIdx >= 0) {
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        setSelectedIds(segments.slice(start, end + 1).map((s) => s.id));
+      } else {
+        setSelectedIds([seg.id]);
+      }
+      populateDraftFields(seg);
+    } else if (e.ctrlKey || e.metaKey) {
+      setSelectedIds((prev) => {
+        const exists = prev.includes(seg.id);
+        const next = exists ? prev.filter((id) => id !== seg.id) : [...prev, seg.id];
+        return next.length > 0 ? next : [seg.id];
+      });
+      populateDraftFields(seg);
+      lastClickedIdRef.current = seg.id;
+    } else {
+      selectSegmentObj(seg);
+    }
+  };
+
   const selectedSegment = useMemo(
     () => segments.find((s) => s.id === selectedId) || null,
     [segments, selectedId]
   );
+
+  const selectedSegments = useMemo(() => {
+    const idSet = new Set(selectedIds);
+    return segments.filter((s) => idSet.has(s.id));
+  }, [segments, selectedIds]);
 
   // Sibling pages/entries of the same file (for multi-page books & paired mission goals!)
   const fileSiblings = useMemo(() => {
@@ -441,7 +491,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   };
 
   const handleTranslateCurrentFileOrBatch = async (
-    mode: 'single' | 'file' | 'category' | 'all_pending',
+    mode: 'single' | 'file' | 'category' | 'all_pending' | 'selection',
     includeAlreadyTranslated = false
   ) => {
     setShowTranslateMenu(false);
@@ -453,7 +503,9 @@ export const EditorWorkspace: React.FC<Props> = ({
     cancelTranslateRef.current = false;
     const catLabel = CATEGORIES.find((c) => c.id === category)?.label || category;
     const scopeLabel =
-      mode === 'single' && selectedSegment
+      mode === 'selection'
+        ? `${selectedIds.length} textos seleccionados`
+        : mode === 'single' && selectedSegment
         ? `Texto actual: ${selectedSegment.file_rel_path} [${selectedSegment.entry_key}]`
         : mode === 'file' && selectedSegment
         ? `Archivo: ${selectedSegment.file_rel_path}`
@@ -469,7 +521,13 @@ export const EditorWorkspace: React.FC<Props> = ({
       let localResolved = 0;
       let batches: number[][] = [];
 
-      if (mode === 'single' && selectedSegment) {
+      if (mode === 'selection') {
+        const BATCH_LIMIT = translationEngine === 'gguf' ? 6 : 24;
+        const orderedIds = selectedSegments.map((s) => s.id);
+        for (let i = 0; i < orderedIds.length; i += BATCH_LIMIT) {
+          batches.push(orderedIds.slice(i, i + BATCH_LIMIT));
+        }
+      } else if (mode === 'single' && selectedSegment) {
         batches = [[selectedSegment.id]];
       } else if (mode === 'file' && selectedSegment) {
         const ids = fileSiblings.map((s) => s.id);
@@ -1150,18 +1208,22 @@ export const EditorWorkspace: React.FC<Props> = ({
               No hay segmentos que coincidan con el filtro actual.
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/60">
+            <div className="divide-y divide-slate-800/60 select-none">
               {segments.map((seg) => {
                 const active = seg.id === selectedId;
+                const inSelection = selectedIds.includes(seg.id);
                 const hasError = seg.issues?.some((i) => i.level === 'error');
                 const hasWarning = !hasError && Boolean(seg.issues && seg.issues.length > 0);
                 return (
                   <button
                     key={seg.id}
-                    onClick={() => selectSegmentObj(seg)}
+                    onClick={(e) => handleSegmentRowClick(seg, e)}
+                    title="Clic para editar • Shift+clic o Ctrl+clic para seleccionar varios"
                     className={`w-full text-left px-3.5 py-3 transition block cursor-pointer ${
                       active
-                        ? 'bg-amber-500/12 border-l-2 border-l-amber-400'
+                        ? 'bg-amber-500/15 border-l-2 border-l-amber-400'
+                        : inSelection
+                        ? 'bg-amber-500/10 border-l-2 border-l-amber-500/70'
                         : 'hover:bg-slate-800/40 border-l-2 border-l-transparent'
                     }`}
                   >
@@ -1200,9 +1262,145 @@ export const EditorWorkspace: React.FC<Props> = ({
           )}
         </div>
 
-        {/* RIGHT PANE: Deep Contextual Editor + "A VER" Assistant */}
+        {/* RIGHT PANE: Deep Contextual Editor, Bulk Multi-Select Actions, or Empty State */}
         <div className="col-span-7 lg:col-span-8 bg-[#0b0d13] overflow-y-auto flex flex-col">
-          {!selectedSegment ? (
+          {selectedIds.length > 1 ? (
+            <div className="p-5 space-y-4 max-w-5xl w-full mx-auto">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#131824] border border-amber-500/35 rounded-lg px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-bold text-amber-300">
+                    Selección múltiple — {selectedSegments.length} textos seleccionados
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Mantené <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-200">Shift</kbd> para ampliar el
+                    rango o <kbd className="px-1 py-0.5 rounded bg-slate-800 text-slate-200">Ctrl</kbd> para sumar/quitar
+                    ítems individuales.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedSegment) {
+                      selectSegmentObj(selectedSegment);
+                    } else {
+                      setSelectedIds([]);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                >
+                  Limpiar selección
+                </button>
+              </div>
+
+              {/* Bulk Actions Bar */}
+              <div className="flex flex-wrap items-center gap-2.5 bg-[#121622] border border-slate-800 rounded-lg p-3.5">
+                {selectedSegments.some((s) => (s.reference_es || '').trim().length > 0) && (
+                  <button
+                    type="button"
+                    disabled={bulkBusy || translating}
+                    onClick={async () => {
+                      const copyable = selectedSegments.filter((s) => (s.reference_es || '').trim().length > 0);
+                      if (copyable.length === 0) return;
+                      setBulkBusy(true);
+                      try {
+                        for (const seg of copyable) {
+                          await api.updateSegment(seg.id, {
+                            target_es: seg.reference_es || '',
+                            register_hint: seg.register_hint || 'garrett',
+                            status: 'approved',
+                            needs_review: false,
+                            review_flags: seg.review_flags || [],
+                            translator_note: seg.translator_note || '',
+                            propagate_template: false,
+                          });
+                        }
+                        notify(
+                          `Se copió la referencia en español a tu traducción en ${copyable.length} textos.`,
+                          'success'
+                        );
+                        onProjectMutated();
+                        await fetchSegments(true);
+                      } catch (err: any) {
+                        notify(err.message || 'Error al copiar traducciones', 'error');
+                      } finally {
+                        setBulkBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 border border-indigo-500/40 disabled:opacity-50 cursor-pointer"
+                  >
+                    <CopyCheck className="w-3.5 h-3.5" />
+                    Copiar a mi traducción (
+                    {selectedSegments.filter((s) => (s.reference_es || '').trim().length > 0).length})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={bulkBusy || translating}
+                  onClick={() => handleTranslateCurrentFileOrBatch('selection')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Traducir con {engineLabel} ({selectedSegments.length})
+                </button>
+
+                <button
+                  type="button"
+                  disabled={bulkBusy || translating}
+                  onClick={async () => {
+                    if (selectedSegments.length === 0) return;
+                    setBulkBusy(true);
+                    try {
+                      for (const seg of selectedSegments) {
+                        await api.toggleReview(seg.id, { needs_review: true });
+                      }
+                      notify(`${selectedSegments.length} textos marcados como "A VER".`, 'info');
+                      onProjectMutated();
+                      await fetchSegments(true);
+                    } catch (err: any) {
+                      notify(err.message || 'Error al marcar A VER', 'error');
+                    } finally {
+                      setBulkBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 disabled:opacity-50 cursor-pointer"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  Marcar A VER ({selectedSegments.length})
+                </button>
+              </div>
+
+              {/* Selected Segments Preview List */}
+              <div className="bg-[#111520] border border-slate-800 rounded-lg divide-y divide-slate-800/70 max-h-[60vh] overflow-y-auto">
+                {selectedSegments.map((seg) => (
+                  <div key={seg.id} className="px-4 py-3 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[11px] font-mono text-amber-300 truncate">{seg.file_rel_path}</span>
+                        <span className="text-[10px] font-mono text-slate-500">[{seg.entry_key}]</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {seg.reference_es && seg.reference_es.trim() && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                            Con ref. ES
+                          </span>
+                        )}
+                        {statusBadge(seg)}
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-300 line-clamp-2">{seg.source_en}</p>
+                    {seg.target_es ? (
+                      <p className="text-xs text-emerald-300/90 line-clamp-2">
+                        {applyReplacementRulesClient(seg.target_es, replacementRules, seg.category)}
+                      </p>
+                    ) : seg.reference_es && seg.reference_es.trim() ? (
+                      <p className="text-xs text-indigo-300/80 line-clamp-2">Ref: {seg.reference_es}</p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : !selectedSegment ? (
             <div className="flex-1 flex items-center justify-center text-sm text-slate-500">
               Seleccioná un texto a la izquierda para editarlo.
             </div>

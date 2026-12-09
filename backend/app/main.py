@@ -73,6 +73,7 @@ from .local_models import (
     get_models_catalog_state,
     remove_custom_language,
     start_model_download,
+    translate_media_cues_active_engine,
     translate_segments_gguf,
     translate_segments_nllb,
     translate_text_snippet,
@@ -260,6 +261,10 @@ class MediaCuesSaveReq(BaseModel):
     speaker_hint: str = ""
     cues: list[dict[str, Any]]
     status: str = "approved"
+
+
+class MediaCuesTranslateReq(BaseModel):
+    cues: list[dict[str, Any]] | None = None
 
 
 class ExportReq(BaseModel):
@@ -539,6 +544,8 @@ def api_list_segments(
 
         if hide_inactive_titles:
             sql += " AND is_active_mission = 1"
+        # Movie/video subtitles belong exclusively in "Diálogos & Videos", not the text editor
+        sql += " AND NOT (category = 'subtitles' AND LOWER(entry_key) LIKE 'movie/%')"
         if hide_base_matches:
             sql += " AND status != 'base_match'"
         if category:
@@ -1070,6 +1077,53 @@ def api_transcribe_media(project_id: int, media_id: int):
         return {"ok": True, "media": asset}
     except Exception as exc:
         log_error("api_transcribe_media", exc, {"project_id": project_id, "media_id": media_id})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/media/{media_id}/translate-cues")
+def api_translate_media_cues(project_id: int, media_id: int, req: MediaCuesTranslateReq | None = None):
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM media_assets WHERE id = ? AND project_id = ?",
+            (media_id, project_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Archivo multimedia no encontrado.")
+
+        cues = req.cues if (req and req.cues is not None) else json.loads(row["cues_json"] or "[]")
+        source_lines = [(c.get("text_en") or c.get("text_es") or "").strip() for c in cues]
+        if not any(source_lines):
+            raise HTTPException(status_code=400, detail="No hay líneas de subtítulo con texto para traducir.")
+
+        translated_lines, model_used = translate_media_cues_active_engine(source_lines)
+        updated_cues = []
+        for idx, cue in enumerate(cues):
+            c_copy = dict(cue)
+            if not (c_copy.get("text_en") or "").strip() and source_lines[idx]:
+                c_copy["text_en"] = source_lines[idx]
+            if translated_lines[idx].strip():
+                c_copy["text_es"] = translated_lines[idx].strip()
+            updated_cues.append(c_copy)
+
+        conn.execute(
+            """
+            UPDATE media_assets
+            SET cues_json = ?,
+                transcribed = 1,
+                status = CASE WHEN status = 'approved' THEN 'approved' ELSE 'ai_draft' END,
+                updated_at = ?
+            WHERE id = ? AND project_id = ?
+            """,
+            (json.dumps(updated_cues, ensure_ascii=False), utc_now_iso(), media_id, project_id),
+        )
+        conn.commit()
+        auto_sync_project_mod(project_id)
+        return {"ok": True, "cues": updated_cues, "model_used": model_used}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log_error("api_translate_media_cues", exc, {"project_id": project_id, "media_id": media_id})
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
