@@ -24,6 +24,7 @@ from .angelloader_i18n import (
     save_angelloader_spanish_ini,
     translate_angelloader_entries,
 )
+from .argento_reviewer import audit_project_argento
 from .codec import validate_segment_gameplay
 from .corpus import ensure_corpus_indexed, search_corpus
 from .db import (
@@ -906,6 +907,16 @@ def api_resolve_local(project_id: int, category: str = ""):
         return {"ok": True, **res, "project": get_project_summary(project_id)}
     except Exception as exc:
         log_error("api_resolve_local", exc, {"project_id": project_id, "category": category})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/audit-argento")
+def api_audit_argento(project_id: int, category: str = ""):
+    try:
+        res = audit_project_argento(project_id=project_id, category=category)
+        return {"ok": True, **res, "project": get_project_summary(project_id)}
+    except Exception as exc:
+        log_error("api_audit_argento", exc, {"project_id": project_id, "category": category})
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

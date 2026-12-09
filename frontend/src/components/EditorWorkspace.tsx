@@ -74,6 +74,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   const [segments, setSegments] = useState<Segment[]>([]);
   const [loading, setLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
+  const [auditingArgento, setAuditingArgento] = useState(false);
   const [translateModal, setTranslateModal] = useState<{
     phase: 'running' | 'success' | 'cancelled' | 'error';
     title: string;
@@ -490,9 +491,35 @@ export const EditorWorkspace: React.FC<Props> = ({
     }
   };
 
+  const handleAuditArgento = async () => {
+    if (auditingArgento) return;
+    setAuditingArgento(true);
+    try {
+      const res = await api.auditArgento(projectId, category);
+      if (res.flagged_segments > 0) {
+        setOnlyReview(true);
+        notify(
+          `Revisor Argento: ${res.flagged_segments} textos marcados "A VER" (${res.total_flags} detalles no argentos detectados en ${res.scanned_count} textos).`,
+          'info'
+        );
+      } else {
+        notify(
+          `Revisor Argento: ¡Impecable! No se detectaron giros no argentos en los ${res.scanned_count} textos revisados.`,
+          'success'
+        );
+      }
+      onProjectMutated();
+      await fetchSegments(true);
+    } catch (err: any) {
+      notify(err.message || 'Error al ejecutar el Revisor Argento', 'error');
+    } finally {
+      setAuditingArgento(false);
+    }
+  };
+
   const handleTranslateCurrentFileOrBatch = async (
     mode: 'single' | 'file' | 'category' | 'all_pending' | 'selection',
-    includeAlreadyTranslated = false
+    filterScope: 'pending' | 'needs_review' | 'all' = 'pending'
   ) => {
     setShowTranslateMenu(false);
     if (translationEngine === 'gemini' && !hasApiKey) {
@@ -510,11 +537,15 @@ export const EditorWorkspace: React.FC<Props> = ({
         : mode === 'file' && selectedSegment
         ? `Archivo: ${selectedSegment.file_rel_path}`
         : mode === 'category'
-        ? includeAlreadyTranslated
+        ? filterScope === 'all'
           ? `Todos los textos de la categoría: ${catLabel}`
+          : filterScope === 'needs_review'
+          ? `Marcados A VER de la categoría: ${catLabel}`
           : `Pendientes de la categoría: ${catLabel}`
-        : includeAlreadyTranslated
+        : filterScope === 'all'
         ? 'Todos los textos del proyecto (sin TITLES.STR)'
+        : filterScope === 'needs_review'
+        ? 'Textos marcados A VER del proyecto (sin TITLES.STR)'
         : 'Todos los pendientes del proyecto (sin TITLES.STR)';
 
     try {
@@ -536,19 +567,23 @@ export const EditorWorkspace: React.FC<Props> = ({
         setTranslateModal({
           phase: 'running',
           title: 'Preparando lotes de traducción...',
-          detail: includeAlreadyTranslated
-            ? `${scopeLabel} — recolectando todos los textos para retraducir...`
-            : `${scopeLabel} — resolviendo ítems simples con Diccionario Local...`,
+          detail:
+            filterScope === 'all'
+              ? `${scopeLabel} — recolectando todos los textos para retraducir...`
+              : filterScope === 'needs_review'
+              ? `${scopeLabel} — recolectando textos marcados "A VER" para retraducir...`
+              : `${scopeLabel} — resolviendo ítems simples con Diccionario Local...`,
         });
         const catParam = mode === 'category' ? category : '';
-        if (!includeAlreadyTranslated) {
+        if (filterScope === 'pending') {
           const locRes = await api.resolveLocal(projectId, catParam);
           localResolved = locRes.resolved_count || 0;
         }
 
         const listRes = await api.listSegments(projectId, {
           category: catParam,
-          status: includeAlreadyTranslated ? '' : 'pending',
+          status: filterScope === 'pending' ? 'pending' : '',
+          only_needs_review: filterScope === 'needs_review',
           hide_base_matches: false,
         });
         const rawSegs = listRes.segments || [];
@@ -580,15 +615,16 @@ export const EditorWorkspace: React.FC<Props> = ({
       if (batches.length === 0) {
         setTranslateModal({
           phase: 'success',
-          title: includeAlreadyTranslated
-            ? `Sin textos para ${engineLabel}`
-            : `Sin pendientes para ${engineLabel}`,
+          title:
+            filterScope === 'pending'
+              ? `Sin pendientes para ${engineLabel}`
+              : `Sin textos para ${engineLabel}`,
           detail:
             localResolved > 0
               ? `El Diccionario Local resolvió ${localResolved} textos simples sin necesidad de gastar IA.`
-              : includeAlreadyTranslated
-              ? `No hay textos para traducir en ${scopeLabel}.`
-              : `No quedan textos pendientes en ${scopeLabel}.`,
+              : filterScope === 'pending'
+              ? `No quedan textos pendientes en ${scopeLabel}.`
+              : `No hay textos para traducir en ${scopeLabel}.`,
           stats: { translated: 0, local: localResolved, templates: 0, review: 0 },
         });
         onProjectMutated();
@@ -936,12 +972,27 @@ export const EditorWorkspace: React.FC<Props> = ({
             Diccionario Local (sin IA)
           </button>
 
+          <button
+            type="button"
+            onClick={handleAuditArgento}
+            disabled={auditingArgento || translating}
+            title="Analiza los textos ya traducidos y marca como 'A VER' los que tengan tuteo, español neutro/peninsular ('aquí', 'tienes', 'vosotros', 'coger', etc.) o giros impropios del español argento"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 disabled:opacity-50 cursor-pointer"
+          >
+            {auditingArgento ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Eye className="w-3.5 h-3.5" />
+            )}
+            {auditingArgento ? 'Revisando...' : 'Revisor Argento'}
+          </button>
+
           <div className="relative" ref={translateMenuRef}>
             <button
               type="button"
               onClick={() => setShowTranslateMenu((v) => !v)}
               disabled={translating}
-              title="Elegir si traducir solo pendientes o retraducir todos los textos"
+              title="Elegir si traducir solo pendientes, solo marcados A VER o retraducir todos los textos"
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -958,7 +1009,7 @@ export const EditorWorkspace: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', false)
+                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', 'pending')
                   }
                   className="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 transition-colors cursor-pointer border-b border-slate-800/80"
                 >
@@ -970,7 +1021,19 @@ export const EditorWorkspace: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', true)
+                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', 'needs_review')
+                  }
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 transition-colors cursor-pointer border-b border-slate-800/80"
+                >
+                  <div className="text-xs font-semibold text-sky-300">Solo marcados A VER</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                    Retraduce los textos marcados para revisión (ideal luego de pasar el Revisor Argento).
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleTranslateCurrentFileOrBatch(category ? 'category' : 'all_pending', 'all')
                   }
                   className="w-full text-left px-3.5 py-2.5 hover:bg-slate-800/90 transition-colors cursor-pointer"
                 >

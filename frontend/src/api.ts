@@ -168,6 +168,18 @@ export const api = {
       method: 'POST',
     }),
 
+  auditArgento: (projectId: number, category = '') =>
+    requestJson<{
+      ok: boolean;
+      scanned_count: number;
+      flagged_segments: number;
+      total_flags: number;
+      resolved_previous: number;
+      project: ProjectSummary;
+    }>(`/api/projects/${projectId}/audit-argento?category=${encodeURIComponent(category)}`, {
+      method: 'POST',
+    }),
+
   translateBatch: (
     projectId: number,
     payload: {
