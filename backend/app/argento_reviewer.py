@@ -614,6 +614,15 @@ def audit_project_argento(project_id: int, category: str = "") -> dict[str, Any]
         resolved_previous = 0
 
         for r in rows:
+            try:
+                old_flags = json.loads(r["review_flags_json"] or "[]")
+            except Exception:
+                old_flags = []
+
+            # Once a segment transitions from "A VER" to approved, do not re-flag it on subsequent audits
+            if r["status"] == "approved" and not r["needs_review"] and any(f.get("resolved") for f in old_flags):
+                continue
+
             effective_es = apply_replacement_rules(
                 r["target_es"], rules=active_rules, category=r["category"]
             )
@@ -624,10 +633,6 @@ def audit_project_argento(project_id: int, category: str = "") -> dict[str, Any]
                 register_hint=r["register_hint"] or "",
             )
 
-            try:
-                old_flags = json.loads(r["review_flags_json"] or "[]")
-            except Exception:
-                old_flags = []
             kept_other = [f for f in old_flags if f.get("term_en") != "Revisor Argento"]
             had_prev_argento = len(kept_other) < len(old_flags)
 

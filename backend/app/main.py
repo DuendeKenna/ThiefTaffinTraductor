@@ -754,6 +754,9 @@ def api_toggle_review(segment_id: int, req: ToggleReviewReq):
                 }
             )
         nr_int = 1 if req.needs_review else 0
+        if not req.needs_review:
+            for f in flags:
+                f["resolved"] = True
         new_status = "needs_review" if nr_int else ("approved" if row["target_es"].strip() else "pending")
         conn.execute(
             """
