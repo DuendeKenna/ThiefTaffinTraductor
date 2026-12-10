@@ -3,12 +3,9 @@ import {
   ArrowUpCircle,
   BookMarked,
   BrainCircuit,
-  Download,
   Edit3,
   ExternalLink,
   Film,
-  Flag,
-  FolderOpen,
   Languages,
   Loader2,
   RefreshCw,
@@ -22,7 +19,7 @@ import { AngelLoaderWorkspace } from './components/AngelLoaderWorkspace';
 import { EditorWorkspace } from './components/EditorWorkspace';
 import { LoreCorpusWorkspace } from './components/LoreCorpusWorkspace';
 import { MediaWorkspace } from './components/MediaWorkspace';
-import { ExportModal, FilesModal, LogsModal, SettingsModal } from './components/Modals';
+import { LogsModal, SettingsModal } from './components/Modals';
 import { ReplaceWorkspace } from './components/ReplaceWorkspace';
 import { StyleMemoryWorkspace } from './components/StyleMemoryWorkspace';
 import type { AppUpdateInfo, BaseGameEntry, BootstrapResponse, DiscoveredFM, GlossaryTerm, ProjectSummary, ReplacementRule } from './types';
@@ -40,8 +37,6 @@ export const App: React.FC = () => {
   const [angelloaderFound, setAngelloaderFound] = useState(true);
   const [switchingProject, setSwitchingProject] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [showExport, setShowExport] = useState(false);
-  const [showFiles, setShowFiles] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
   const [quickGlossaryTermEn, setQuickGlossaryTermEn] = useState('');
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -413,40 +408,8 @@ export const App: React.FC = () => {
           </button>
         </nav>
 
-        {/* Right Progress + Export + API Settings */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {stats && (
-            <div className="hidden xl:flex items-center gap-2 text-[11px] bg-[#0b0d13] border border-slate-800 px-3 py-1.5 rounded-md">
-              <span className="text-slate-400">Pendientes: <strong className="text-slate-200">{stats.pending}</strong></span>
-              <span className="text-slate-600">•</span>
-              <span className="text-amber-300 flex items-center gap-1">
-                <Flag className="w-3 h-3" /> A VER: <strong>{stats.needs_review}</strong>
-              </span>
-              <span className="text-slate-600">•</span>
-              <span className="text-emerald-300">Listos: <strong>{stats.approved + stats.ai_draft}</strong></span>
-            </div>
-          )}
-
-          {activeProject && (
-            <>
-              <button
-                onClick={() => setShowFiles(true)}
-                title="Ver y abrir archivos abiertos y exportados en Windows"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                Archivos
-              </button>
-              <button
-                onClick={() => setShowExport(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Exportar al Juego
-              </button>
-            </>
-          )}
-
+        {/* Right Version + Logs + API Settings */}
+        <div className="flex items-center gap-2 shrink-0">
           {updateInfo?.update_available && (
             <button
               onClick={() => setShowUpdateModal(true)}
@@ -468,17 +431,6 @@ export const App: React.FC = () => {
           >
             v{updateInfo?.current_version || '0.1.0-alpha.1'}
           </button>
-
-          <a
-            href={updateInfo?.repo_url || 'https://github.com/DuendeKenna/ThiefTaffinTraductor'}
-            target="_blank"
-            rel="noreferrer"
-            title="Abrir repositorio del proyecto en GitHub"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-sky-300 border border-slate-700"
-          >
-            GitHub
-            <ExternalLink className="w-3 h-3" />
-          </a>
 
           <button
             onClick={() => setShowLogs(true)}
@@ -517,6 +469,7 @@ export const App: React.FC = () => {
             registers={boot.registers}
             replacementRules={replacementRules}
             glossaryTerms={glossaryTerms}
+            stats={stats ? { pending: stats.pending, done: stats.approved + stats.ai_draft } : null}
             hasApiKey={boot.settings.has_api_key}
             translationEngine={boot.settings.translation_engine || 'gemini'}
             onProjectMutated={refreshActiveProject}
@@ -601,24 +554,6 @@ export const App: React.FC = () => {
         onSaved={loadBootstrap}
         notify={notify}
       />
-
-      {activeProject && (
-        <>
-          <ExportModal
-            open={showExport}
-            onClose={() => setShowExport(false)}
-            project={activeProject}
-            onMutated={(proj) => setActiveProject(proj)}
-            notify={notify}
-          />
-          <FilesModal
-            open={showFiles}
-            onClose={() => setShowFiles(false)}
-            project={activeProject}
-            notify={notify}
-          />
-        </>
-      )}
 
       <LogsModal open={showLogs} onClose={() => setShowLogs(false)} />
 

@@ -26,6 +26,7 @@ interface Props {
   registers: Record<string, { label: string; guidance: string }>;
   replacementRules: ReplacementRule[];
   glossaryTerms?: GlossaryTerm[];
+  stats?: { pending: number; done: number } | null;
   hasApiKey: boolean;
   translationEngine?: 'gemini' | 'nllb' | 'gguf';
   onProjectMutated: () => void;
@@ -44,7 +45,6 @@ const CATEGORIES = [
   { id: 'books', label: 'Libros y Notas' },
   { id: 'objects', label: 'Objetos / Inv.' },
   { id: 'titles', label: 'Títulos' },
-  { id: 'subtitles', label: '.SUB' },
   { id: 'fm_info', label: 'Notas FM' },
 ];
 
@@ -53,6 +53,7 @@ export const EditorWorkspace: React.FC<Props> = ({
   registers,
   replacementRules,
   glossaryTerms = [],
+  stats = null,
   hasApiKey,
   translationEngine = 'gemini',
   onProjectMutated,
@@ -986,6 +987,18 @@ export const EditorWorkspace: React.FC<Props> = ({
             )}
             {auditingArgento ? 'Revisando...' : 'Revisor Argento'}
           </button>
+
+          {stats && (
+            <div className="inline-flex items-center gap-2 text-[11px] bg-[#0b0d13] border border-slate-800 px-2.5 py-1.5 rounded-md shrink-0">
+              <span className="text-slate-400">
+                Pendientes: <strong className="text-slate-200">{stats.pending}</strong>
+              </span>
+              <span className="text-slate-600">•</span>
+              <span className="text-emerald-300">
+                Listos: <strong>{stats.done}</strong>
+              </span>
+            </div>
+          )}
 
           <div className="relative" ref={translateMenuRef}>
             <button
