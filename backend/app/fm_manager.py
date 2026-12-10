@@ -1098,6 +1098,8 @@ def get_project_summary(project_id: int, conn=None) -> dict[str, Any]:
                 COUNT(*) AS cnt
             FROM segments
             WHERE project_id = ?
+              AND is_active_mission = 1
+              AND NOT (category = 'subtitles' AND LOWER(entry_key) LIKE 'movie/%')
             GROUP BY category, status, needs_review, is_active_mission
             """,
             (project_id,),
